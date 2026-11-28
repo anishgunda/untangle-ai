@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 import re
 import socket
 from ipaddress import ip_address
@@ -21,6 +22,7 @@ from .provider_routes import public_route, scoped_url
 ROOT = "https://api.browserbase.com/v1/sessions"
 INSPECT = Path(__file__).with_name("provider_page.js").read_text(encoding="utf-8")
 LIFETIME = 900
+logger = logging.getLogger(__name__)
 connections: dict[str, tuple["DevTools", asyncio.TimerHandle]] = {}
 
 
@@ -43,10 +45,21 @@ async def browser_request(method, suffix="", body=None, *, shape=dict):
         async with httpx.AsyncClient(timeout=8, follow_redirects=False) as client:
             response = await client.request(method, ROOT + suffix, json=body,
                                             headers={"X-BB-API-Key": config.browserbase_api_key})
+        if not response.is_success:
+            operation = "preview" if suffix.endswith("/debug") else "create" if method == "POST" and not suffix else "session"
+            logger.warning("Browserbase %s returned HTTP %s", operation, response.status_code)
+        if response.status_code == 402:
+            raise ApiError(503, "browser_quota", "Browserbase has run out of browser usage for this project. Check the project's usage and billing.")
         if response.status_code in (401, 403):
             raise ApiError(503, "browser_configuration", "The browser service could not authorize this project.")
-        if response.status_code == 429:
-            raise ApiError(429, "browser_limit", "The browser service is at capacity. Try again shortly.")
+        if response.status_code in (409, 429) and (not suffix or response.status_code == 429):
+            raise ApiError(429, "browser_limit", "Browserbase is at capacity. Stop an unused live cancellation or retry shortly.")
+        if response.status_code in (404, 410) and method == "GET" and suffix.startswith("/"):
+            if suffix.endswith("/debug"):
+                raise ApiError(503, "preview_pending", "The live preview is not ready or the session has ended. Retry the preview, or start a new cancellation if it has expired.")
+            raise ApiError(409, "browser_closed", "The remote browser ended. Start a new cancellation.")
+        if response.status_code in (400, 422) and method == "POST" and not suffix:
+            raise ApiError(503, "browser_session_options", "Browserbase rejected the project or session settings. Check the project's configuration.")
         if not response.is_success:
             raise ApiError(502, "browser_request", "The browser service could not complete the request.")
         data = response.json()
@@ -155,13 +168,21 @@ class DevTools:
 
 
 async def create_browser():
-    value = await browser_request("POST", body={
+    payload = {
         "projectId": settings().browserbase_project_id, "timeout": LIFETIME,
         "browserSettings": {
             "recordSession": False, "logSession": False, "solveCaptchas": False,
             "viewport": {"width": 1160, "height": 760},
         },
-    })
+    }
+    try:
+        value = await browser_request("POST", body=payload)
+    except ApiError as error:
+        if error.code != "browser_session_options":
+            raise
+        # A project can enforce a shorter default duration.
+        del payload["timeout"]
+        value = await browser_request("POST", body=payload)
     try:
         return str(UUID(value["id"]))
     except (KeyError, TypeError, ValueError, AttributeError):

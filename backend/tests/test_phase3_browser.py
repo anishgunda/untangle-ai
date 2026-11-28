@@ -12,6 +12,23 @@ from untangle.provider_routes import public_route
 
 
 @pytest.mark.asyncio
+async def test_browser_create_retries_with_project_default_timeout(monkeypatch):
+    requests = []
+
+    async def request(method, *, body):
+        requests.append(dict(body))
+        if len(requests) == 1:
+            raise cloud_browser.ApiError(503, "browser_session_options", "Rejected")
+        return {"id": "11111111-1111-4111-8111-111111111111"}
+
+    monkeypatch.setattr(cloud_browser, "browser_request", request)
+    await cloud_browser.create_browser()
+    assert requests[0]["timeout"] == 900
+    assert "timeout" not in requests[1]
+    assert requests[0]["browserSettings"] == requests[1]["browserSettings"]
+
+
+@pytest.mark.asyncio
 async def test_preview_prefers_task_tab_and_supports_session_fallback(monkeypatch):
     page_url = "https://browserbase.com/devtools-fullscreen/fixture"
     session_url = "https://www.browserbase.com/devtools/fixture"
