@@ -158,10 +158,21 @@ try {
     await provider.getByLabel("Sample password").fill("fixture-only");
     await provider.getByRole("button",{name:"Continue to membership"}).click();
     await provider.waitForURL("**/index.html*");
+    await provider.evaluate(() => {
+      const billing = document.getElementById("show-billing");
+      new MutationObserver(() => {
+        if (billing.style.outline.includes("865aff") || billing.style.outline.includes("134, 90, 255")) {
+          sessionStorage.setItem("untangle-visible-action", "yes");
+        }
+      }).observe(billing,{attributes:true,attributeFilter:["style"]});
+    });
     await send({type:"probe",...fields});
     await invoke("control",{action:"ready"});
     const pending=await waitFor("waiting_for_approval");
     await provider.waitForURL("**/manage.html");
+    assert.equal(await provider.evaluate(() => sessionStorage.getItem("untangle-visible-action")), "yes");
+    assert.equal((await send(binding)).split, opened.split, "Navigation stays in the original Split View");
+    assert.ok(!pending.events.some(event => event.message === "Following a membership link."), "Paired activity should follow Chrome's result");
     await provider.getByRole("button",{name:"Confirm cancellation"}).click();
     await invoke("control",{action:"approve",approvalId:pending.approval.id});
     assert.equal((await waitFor("completed")).outcome,"immediate");

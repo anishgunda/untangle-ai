@@ -620,7 +620,8 @@ async def poll(db: Tx, owner: Viewer, task_id: UUID, body: Grant):
             await answer(ctx, run, call, {"state": "blocked", "reason": "unsafe_url"})
             return await view(ctx, task, run)
         await save_run(ctx, run, pending={"call": call, "dispatch": command})
-        if run["browserMode"] == "extension" or (name == "observe_page" and not run["pageContext"]):
+        if ((run["browserMode"] == "extension" and not (run["pageContext"] or {}).get("bridge"))
+                or (name == "observe_page" and not run["pageContext"])):
             task = await change(ctx, task, task["status"], MESSAGES[name])
     else:
         await answer(ctx, run, call, {"state": "blocked"})
@@ -709,6 +710,8 @@ async def apply_observation(ctx, task, run, body):
         task = await record_observation(ctx, task, run, body, pending["call"]["tool_name"])
         if task["status"] == "waiting_for_login":
             return await view(ctx, task, run)
+    if (run["pageContext"] or {}).get("bridge") and body.state in {"blocked", "stale", "error"}:
+        task = await change(ctx, task, task["status"], "Chrome did not complete the last action. Checking another route.")
     confirmed = (task["status"] == "verifying" and body.state == "ok" and
                  pending["call"]["tool_name"] in ("observe_page", "verify_cancellation") and
                  evidence_outcome(task["providerUrl"], body.evidence))
@@ -774,8 +777,10 @@ async def record_observation(ctx, task, run, body, action=None, *, resumed=False
             "subscription_found": "Read subscription details from the provider.",
             "finding_subscription": "Finding the subscription settings.",
         }[phase])
-    elif action in ("click_element", "navigate_to_url") and digest != context.get("fingerprint"):
-        task = await change(ctx, task, task["status"], "Opened a control and read the updated provider page.")
+    elif action in ("click_element", "navigate_to_url"):
+        message = ("Opened a control and read the updated provider page." if digest != context.get("fingerprint")
+                   else "The provider page stayed on the same screen.")
+        task = await change(ctx, task, task["status"], message)
     return task
 
 

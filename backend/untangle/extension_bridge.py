@@ -110,6 +110,7 @@ async def serve(socket: WebSocket):
                             await live.save_run(ctx, run, pageContext=context | {"sent": command["id"],
                                 "history": (context.get("history", []) + [signature])[-40:]})
                     if not command:
+                        await live.change(ctx, task, task["status"], "Skipped a blocked or outdated action. The provider page did not move.")
                         await live.answer(ctx, run, pending["call"], {"state": "blocked", "reason": reason})
                 elif request.get("type") == "pull":
                     command = None

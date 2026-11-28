@@ -147,6 +147,22 @@ async function inspectProvider(origin, command) {
             node.click();
         });
     }
+    function highlight(node) {
+        if (!(node instanceof HTMLElement)) return;
+        node.scrollIntoView({ block: "nearest", behavior: "instant" });
+        const previous = node.style.outline;
+        node.style.outline = "3px solid #865aff";
+        setTimeout(() => {
+            if (node.style.outline === "rgb(134, 90, 255) solid 3px") node.style.outline = previous;
+        }, 1800);
+    }
+    async function reveal(entry, expected) {
+        if (!command.showAction) return true;
+        highlight(entry.node);
+        await new Promise(resolve => setTimeout(resolve, 180));
+        return entry.node.isConnected && visible(entry.node) && entry.href === entry.node.getAttribute("href") &&
+            Object.entries(describe(entry.node, command.element)).every(([key, value]) => expected[key] === value);
+    }
     if (command.tool === "scroll_page") {
         window.scrollBy({ top: (command.direction === "up" ? -1 : 1) * Math.round(innerHeight * 0.76), behavior: "instant" });
         return { state: "ok" };
@@ -167,12 +183,14 @@ async function inspectProvider(origin, command) {
                     return {state:"blocked"};
                 if (!["dismiss", "expand", "tab", "scoped_ui", "prime_menu"].includes(current.kind) || command.directUrl)
                     return { state: "blocked" };
+                if (!await reveal(entry, expected)) return { state: "stale" };
                 globals.untanglePage?.clear();
                 await clickAndSettle(entry.node, current.kind);
                 return { state: "ok" };
             }
             if (expected.action_class !== "SAFE_NAVIGATION")
                 return { state: "blocked" };
+            if (!await reveal(entry, expected)) return { state: "stale" };
             const next = navigation(entry.node);
             if (!next)
                 return { state: "blocked" };
@@ -180,14 +198,7 @@ async function inspectProvider(origin, command) {
             // Use ordinary GET navigation instead of invoking arbitrary page event handlers.
             return { state: "ok", nextUrl: next.href };
         }
-        if (entry.node instanceof HTMLElement) {
-            entry.node.scrollIntoView({ block: "center", behavior: "smooth" });
-            const prior = entry.node.style.outline;
-            const node = entry.node;
-            node.style.outline = "3px solid #865aff";
-            setTimeout(() => { if (node.style.outline === "rgb(134, 90, 255) solid 3px")
-                node.style.outline = prior; }, 2300);
-        }
+        highlight(entry.node);
         return { state: "ok" };
     }
     const priority = (node) => {
