@@ -21,4 +21,19 @@ test.describe("Clerk development instance", () => {
     expect(response.ok()).toBe(true);
     expect((await response.json()).data.mode).toBe("account");
   });
+
+  test("shows recovery when the API rejects a signed-in account session", async ({ page }) => {
+    await page.goto("/sign-in");
+    await clerk.signIn({ page, emailAddress: email! });
+    await expect(page.getByRole("heading", { name: /^Good morning,/ })).toBeVisible();
+
+    await page.route("**/api/v1/workspace", route => route.fulfill({
+      status: 401, json: { error: { code: "unauthorized", message: "Session rejected." } },
+    }));
+    await page.reload();
+
+    await expect(page).toHaveURL(/\/sign-in\?workspace_error=1/);
+    await expect(page.getByRole("heading", { name: "Workspace access unavailable" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Retry workspace" })).toHaveAttribute("href", "/dashboard");
+  });
 });

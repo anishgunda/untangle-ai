@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { ApiRequestError, workspaceService } from "@/services";
+import { workspaceSignInPath } from "@/lib/auth-config";
 import { canAdvance } from "@/lib/task-status";
 import type { WorkspaceData } from "@/types/domain";
 
@@ -19,7 +20,7 @@ const WorkspaceContext = createContext<Workspace | null>(null);
 
 function redirectExpired(error: unknown) {
   if (error instanceof ApiRequestError && error.status === 401) {
-    window.location.assign(`/sign-in?redirect_url=${encodeURIComponent(window.location.pathname + window.location.search)}`);
+    window.location.assign(workspaceSignInPath(window.location.pathname + window.location.search));
   }
 }
 

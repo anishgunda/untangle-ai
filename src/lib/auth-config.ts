@@ -5,3 +5,9 @@ export function intendedPath(value: string | null | undefined) {
   const pathname = value.split(/[?#]/, 1)[0];
   return /^\/(dashboard|subscriptions|savings|activity|settings|billing-work|agent)(?:\/|$)/.test(pathname) ? value : "/dashboard";
 }
+
+export function workspaceSignInPath(next?: string) {
+  const query = new URLSearchParams({ workspace_error: "1" });
+  if (next) query.set("redirect_url", intendedPath(next));
+  return `/sign-in?${query}`;
+}
