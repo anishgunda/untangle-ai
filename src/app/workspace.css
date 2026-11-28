@@ -155,15 +155,34 @@ body:has(.local-cancellation) .app-content { margin-left: 0; }
 .completion { display: flex; align-items: center; gap: 9px; padding: 12px 14px; background: var(--good-bg); border: 1px solid var(--good); color: var(--good); border-radius: 11px; }
 .completion p { font-size: .875rem; }
 
-.budget-options {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
-  gap: 12px;
-}
-.budget-option {
+.budget-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px clamp(24px, 6vw, 72px);
+  margin: 0 0 16px;
+  padding: 14px 16px;
   border: 1px solid var(--line);
   border-radius: 12px;
-  padding: 14px;
+  background: var(--surface-soft);
 }
-.budget-option h3 { margin: 0; font-size: 1rem; }
-.budget-option ul { margin: 8px 0; padding-inline-start: 20px; }
+.budget-summary dt { color: var(--muted); font-size: .8125rem; }
+.budget-summary dd { margin: 2px 0 0; font-size: 1.375rem; font-weight: 650; letter-spacing: -.035em; }
+.budget-summary small, .budget-option h4 small { margin-inline-start: 3px; color: var(--muted); font-size: .75rem; font-weight: 500; }
+.budget-gap dd { color: var(--accent-deep); }
+.budget-on-target dd { color: var(--good); }
+.budget-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto; align-items: end; gap: 12px; }
+.budget-form .field { margin: 0; min-width: 0; }
+.budget-options-title { margin: 20px 0 10px; font-size: .9375rem; }
+.budget-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 12px; }
+.budget-option { border: 1px solid var(--line); border-radius: 12px; padding: 14px; min-width: 0; }
+.budget-option header { padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.budget-option h4 { margin: 0; font-weight: 650; color: var(--accent-deep); }
+.budget-option p { margin: 4px 0 0; font-size: .875rem; }
+.budget-option ul { margin: 10px 0; padding-inline-start: 18px; overflow-wrap: anywhere; }
+.budget-option .budget-reason { color: var(--muted); }
+.budget-tracker [role="alert"], .budget-tracker [role="status"] { margin-top: 12px; }
+
+@media (max-width: 720px) {
+  .budget-form { grid-template-columns: minmax(0, 1fr); }
+  .budget-form .button { justify-self: start; }
+}

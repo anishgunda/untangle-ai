@@ -46,8 +46,14 @@ export function BudgetTracker({ currency, spend }: { currency: Currency; spend: 
     } finally { setPending(false); }
   }
 
-  return <Panel title="Monthly budget">
-    <form className="agent-actions" onSubmit={event => void suggest(event)}>
+  return <Panel title="Monthly budget" className="budget-tracker">
+    <dl className="budget-summary">
+      <div><dt>Current spend</dt><dd>{money(spend, currency)}<small>/mo</small></dd></div>
+      {gap !== null && (gap > 0
+        ? <div className="budget-gap"><dt>Over target</dt><dd>{money(gap, currency)}<small>/mo</small></dd></div>
+        : <div className="budget-on-target"><dt>Budget status</dt><dd>Within budget</dd></div>)}
+    </dl>
+    <form className="budget-form" onSubmit={event => void suggest(event)}>
       <label className="field">Monthly target ({currency})
         <input type="number" min="0" max="1000000" step="0.01" required value={target} disabled={pending}
           onChange={event => { setTarget(event.target.value); setSuggestions(undefined); }} />
@@ -60,21 +66,20 @@ export function BudgetTracker({ currency, spend }: { currency: Currency; spend: 
         {pending ? "Finding options..." : "Find savings"}
       </Button>
     </form>
-    <p className="muted">Current spend {money(spend, currency)}/mo
-      {gap !== null && (gap > 0 ? " · Over target by " + money(gap, currency) : " · Within budget")}
-    </p>
     {(error || saved.isError) && <p role="alert" className="field-error">{error || "Could not load the saved budget."}</p>}
     {suggestions?.length === 0 && gap !== 0 && <p role="status" className="muted">No savings options found for these preferences.</p>}
     {suggestions && suggestions.length > 0 && <>
-      <p className="muted">Savings options</p>
+      <h3 className="budget-options-title">Savings options</h3>
       <div className="budget-options">
         {suggestions.map(group => <article className="budget-option" key={group.subscriptions.map(item => item.id).join(",")}>
-          <h3>Save {money(group.annualSavingsMinor / 1200, currency)}/mo</h3>
-          <p className="muted">Projected spend {money(group.annualProjectedMinor / 1200, currency)}/mo</p>
+          <header>
+            <h4>Save {money(group.annualSavingsMinor / 1200, currency)}<small>/mo</small></h4>
+            <p className="muted">Projected spend {money(group.annualProjectedMinor / 1200, currency)}/mo</p>
+          </header>
           <ul>{group.subscriptions.map(item => <li key={item.id}>
             <Link className="text-link" href={"/subscriptions/" + item.id}>{item.name}</Link> <span className="muted">{item.plan}</span>
           </li>)}</ul>
-          <p>{group.reason}</p>
+          <p className="budget-reason">{group.reason}</p>
         </article>)}
       </div>
     </>}
