@@ -103,10 +103,15 @@ try {
   await existing.goto(fixtureOrigin + "/");
   await existing.evaluate(() => sessionStorage.setItem("tab-state", "present before connecting"));
   const other = {taskId:randomUUID(),capability:"d".repeat(64),url:fixtureOrigin+"/",expiresAt:new Date(Date.now()+300000).toISOString()};
+  const nextTaskPage = context.waitForEvent("page");
   assert.equal((await send({type:"start",...other,background:true})).split, false);
+  const otherProvider = await nextTaskPage;
+  await otherProvider.waitForURL(fixtureOrigin + "/");
   assert.equal(context.pages().length,3);
   assert.equal((await send({type:"focus",...other})).split, capabilities.splitSupported);
+  const closeOther = otherProvider.waitForEvent("close");
   await send({type:"close",...other});
+  await closeOther;
   assert.equal(existing.isClosed(),false);
   console.log("Verified task-owned tabs, scoped permissions, sign-in handoff and provider-only confirmation. Chrome Split View: " + opened.split);
 } finally {
