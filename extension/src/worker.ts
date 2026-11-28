@@ -5,7 +5,7 @@ import { hostPattern, providerUrl } from "./provider.js";
 
 type Run = {
   tabId: number; openerId: number; app: string; origin: string; capability: string;
-  expiresAt: number; suspended: boolean; closed?: boolean;
+  expiresAt: number; entryUrl?: string; suspended: boolean; closed?: boolean;
   reused?: boolean; reusedSplitId?: number;
 };
 const prefix = "task:";
@@ -109,7 +109,7 @@ async function handle(msg: Record<string, unknown>, sender: ExternalSender, app:
     }
     if (providerTab.id === undefined) throw Error("Chrome did not return a provider tab.");
     await write(key, { tabId: providerTab.id, openerId: opener, app, origin: url.origin, capability,
-      expiresAt, reused, reusedSplitId, suspended: false });
+      expiresAt, entryUrl:url.href, reused, reusedSplitId, suspended: false });
     chrome.alarms.create(key, { when: expiresAt });
     return { split };
   }

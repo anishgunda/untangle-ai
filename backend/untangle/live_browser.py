@@ -557,6 +557,22 @@ async def poll(db: Tx, owner: Viewer, task_id: UUID, body: Grant):
     call = calls[0]
     name = call["tool_name"]
     command = dispatch(call)
+    context = run["pageContext"] or {}
+    if name == "lookup_cancellation_route":
+        route = None
+        if context.get("bridge") and not context.get("cache_checked") and task["status"] == "running":
+            provider = task["providerUrl"]
+            route = await get_cached_cancel_url(db, urlsplit(provider).hostname) if scoped_url(provider, provider) else None
+            if route == provider:
+                route = None
+            await save_run(ctx, run, pageContext=context | {"cache_checked": True, "cache_suggestion": route})
+        await answer(ctx, run, call, {"state": "found", "url": route} if route else {"state": "miss"})
+        return await view(ctx, task, run)
+    if (name == "navigate_to_url" and command and task["status"] == "running" and context.get("bridge")
+            and command["url"] == context.get("cache_suggestion") and cacheable_url(command["url"], task["providerUrl"])):
+        await save_run(ctx, run, pageContext=context | {"cache_suggestion": None, "route_status": "checking"},
+                       pending={"call": call, "dispatch": command | {"tool": "open_cached_route"}})
+        return await view(ctx, task, run)
     if name in ("request_user_input", "request_approval") and task["status"] != "verifying":
         args = call.get("args")
         args = args if isinstance(args, dict) else {}

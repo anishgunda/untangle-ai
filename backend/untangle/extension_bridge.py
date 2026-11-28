@@ -5,6 +5,7 @@ import json
 import re
 import time
 from secrets import compare_digest, token_hex
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -151,6 +152,8 @@ async def serve(socket: WebSocket):
                         {"until": time.time() + 12, "result": result} if ok else None})
                 elif command["id"].startswith("approval:") and (run["pending"] or {}).get("highlight") == command:
                     await live.save_run(ctx, run, pending={"call": run["pending"]["call"]})
+                elif command["tool"] in {"open_cached_route", "open_provider_entry"}:
+                    await apply_cached_navigation(ctx, task, run, command, body)
                 else:
                     await live.apply_observation(ctx, task, run, body)
             await socket.send_json({"type": "ack", "id": command["id"]})
@@ -158,3 +161,25 @@ async def serve(socket: WebSocket):
         return
     except (ValueError, KeyError, TypeError, ValidationError, TimeoutError, ApiError):
         await socket.close(code=1008)
+
+
+async def apply_cached_navigation(ctx, task, run, command, body):
+    pending = run["pending"]
+    if task["status"] != "running" or not pending or pending.get("dispatch") != command:
+        return
+    context = run["pageContext"]
+    if command["tool"] == "open_cached_route":
+        route = command["url"]
+        domain = urlsplit(task["providerUrl"]).hostname
+        if body.state == "ok" and body.page and body.observation_id and body.page.public_route == route and live.has_cancellation_control(body):
+            await live.save_cached_cancel_url(ctx.db, domain, route)
+            await live.save_run(ctx, run, pageContext=context | {"route_status": "hit", "last_saved_route": route})
+        else:
+            if body.state == "ok":
+                await live.invalidate_cached_cancel_url(ctx.db, domain, route)
+            await live.save_run(ctx, run, pageContext=context | {"route_status": "fallback", "controls": []},
+                pending=pending | {"dispatch": {"id": "fallback:" + token_hex(16), "tool": "open_provider_entry",
+                                                "url": task["providerUrl"]}})
+            return
+    body.callId = pending["call"]["id"]
+    await live.apply_observation(ctx, task, run, body)

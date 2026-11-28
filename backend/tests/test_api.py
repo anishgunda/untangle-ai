@@ -695,3 +695,71 @@ def test_gemini_uses_the_documented_google_one_settings_page():
 
     assert provider_destination("https://gemini.google.com/app") == "https://one.google.com/settings"
     assert provider_destination("https://gemini.google.com.example.org/app") == "https://gemini.google.com.example.org/app"
+
+
+@pytest.mark.asyncio
+async def test_paired_route_lookup_and_fallback(api, monkeypatch):
+    from untangle import live_browser as live
+    from untangle.agent import AgentContext
+    from untangle.extension_bridge import apply_cached_navigation
+    from untangle.provider_routes import get_cached_cancel_url, save_cached_cancel_url
+    from untangle.security import Owner
+
+    client, prefix, _, _ = api
+    monkeypatch.setenv("HAI_API_KEY", "fixture")
+    settings.cache_clear()
+    host = "cache-" + uuid4().hex + ".example"
+    entry = f"https://{host}/account"
+    route = f"https://{host}/billing"
+    headers = auth(prefix + "_cache") | {"Origin": ORIGIN}
+    base = API + "/live-cancellations"
+    calls = iter([
+        {"id":"lookup", "tool_name":"lookup_cancellation_route", "args":{}},
+        {"id":"visit", "tool_name":"navigate_to_url", "args":{"url":route}},
+    ])
+    answers = []
+    async def start_h(_task):
+        return "fixture"
+    async def h(method, _path, body=None):
+        if method == "GET":
+            return {"pending_tool_calls":[next(calls)]}
+        answers.append(body["result"])
+        return {}
+
+    monkeypatch.setattr(live, "start_h_session", start_h)
+    monkeypatch.setattr(live, "h_request", h)
+    item = result(await client.post(API + "/subscriptions", headers=headers, json=PRICE | {"website":entry}), 201)
+    task = result(await client.post(base, headers=headers, json={"subscriptionId":item["id"], "pairing":{
+        "extension":"a"*32, "instance":"1"*64}}), 200)
+    path = base + "/" + task["id"]
+    grant = {"capability":task["capability"]}
+    from untangle.models import ProviderCancellationRoute
+
+    try:
+        async with sessions().begin() as db:
+            await save_cached_cancel_url(db, host, route)
+        pair = result(await client.post(path + "/pair", headers=headers, json=grant), 200)
+        for _ in range(3):
+            result(await client.post(path + "/poll", headers=headers, json=grant), 200)
+        assert answers == [{"state":"found", "url":route}]
+        ctx_owner = Owner(UUID(pair["workspace"]), "account")
+        async with sessions().begin() as db:
+            ctx = AgentContext(db, ctx_owner)
+            task_row, run = await live.run_for(ctx, UUID(task["id"]), lock=True)
+            command = run["pending"]["dispatch"]
+            assert command == {"id":"visit", "tool":"open_cached_route", "url":route}
+            snapshot = str(uuid4())
+            body = live.BrowserResult(capability=task["capability"], callId="visit",
+                state="ok", observation_id=snapshot,
+                page=live.Page(origin=f"https://{host}", path="billing", public_route=route))
+            await apply_cached_navigation(ctx, task_row, run, command, body)
+            fallback = run["pending"]["dispatch"]
+            assert fallback["tool"] == "open_provider_entry" and fallback["url"] == entry
+            assert await get_cached_cancel_url(db, host) is None
+            body.page = live.Page(origin=f"https://{host}", path="entry")
+            await apply_cached_navigation(ctx, task_row, run, fallback, body)
+            assert run["pending"] is None and run["pageContext"]["route_status"] == "fallback"
+        assert answers[-1]["observation_id"] == snapshot
+    finally:
+        async with sessions().begin() as db:
+            await db.execute(delete(ProviderCancellationRoute).where(ProviderCancellationRoute.c.provider_domain == host))

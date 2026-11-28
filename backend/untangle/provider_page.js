@@ -249,7 +249,12 @@ async function inspectProvider(origin, command) {
         .filter(visible).map(node => redact(node.innerText ?? "").slice(0, 220))
         .filter(line => /^(?:your prime membership (?:has ended|will end on|will not renew)|membership (?:cancelled|ends on)|auto-renewal is off|your subscription (?:will not renew|has been cancel(?:l)?ed|auto-renewal is (?:off|disabled)))\b/i.test(line)).slice(0, 8);
     const title = redact(document.title || "");
+    const routeWords = /^(?:account|accounts|billing|cancellation|options|policy|terms|settings|subscription|subscriptions|membership|memberships|manage|management|plan|plans|my|profile|user|dashboard|services|service|auto|renewal|renewals|preferences|payment|payments|overview|details|help|support|customer|portal|information|info)$/i;
+    const route = new URL(location.href);
+    const segments = route.pathname.replace(/^\/|\/$/g, "").split(/[\/_-]/);
+    const publicRoute = route.protocol === "https:" && !route.search && !route.hash &&
+        segments.every(word => routeWords.test(word)) && route.href.length <= 300 ? route.href : undefined;
     return { state: "ok", observation_id: snapshot, page: {title: purpose.test(title) ? title.slice(0, 140) : "Provider page",
-        origin, path, account_visible: Array.from(document.querySelectorAll("a,button")).some(node =>
+        origin, path, public_route: publicRoute, account_visible: Array.from(document.querySelectorAll("a,button")).some(node =>
             visible(node) && /^(sign out|log out)$/i.test(label(node)))}, lines, controls: elements, facts, offers, evidence };
 }
