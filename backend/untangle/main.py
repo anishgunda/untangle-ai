@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import logging
+from os import getenv
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated
@@ -49,9 +50,11 @@ def data(payload):
 
 
 @router.get("/health")
-async def health(request: Request):
+async def health(request: Request, response: Response):
     async with sessions().begin() as tx:
         await tx.execute(text("SELECT 1"))
+    if revision := getenv("RENDER_GIT_COMMIT"):
+        response.headers["X-Untangle-Revision"] = revision
     return data({"status": "ok", "hAgents": request.app.state.h_agents, "browserService": request.app.state.browser_service,
                  "browserMode": "cloud" if settings().cloud_browser_ready else "extension"})
 
