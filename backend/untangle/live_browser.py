@@ -564,10 +564,18 @@ async def poll(db: Tx, owner: Viewer, task_id: UUID, body: Grant):
             controls = [ControlEvidence.model_validate(entry) for entry in context.get("controls", [])] if fresh(context) else []
             approval_classes = {"FINAL_CANCELLATION", "ACCOUNT_MUTATION", "PAYMENT_MUTATION", "UNKNOWN"}
             selected = next((entry for entry in controls if entry.id == element), None)
-            if name == "request_user_input" and selected and classify(selected) in SAFE_ACTIONS:
-                attempt = action_signature(run, {"tool": "click_element", "control": selected.model_dump()})
-                if attempt not in context.get("history", []):
-                    await answer(ctx, run, call, {"state": "blocked", "reason": "use_click_element", "element": selected.id})
+            if name == "request_user_input" and args.get("reason") != "AUTH_REQUIRED":
+                candidates = [selected] if selected else [control for control in controls if re.fullmatch(
+                    r"(?:open (?:profile|account) menu|settings|billing|manage (?:my |your )?(?:subscription|membership))",
+                    control.label, re.I)]
+                for candidate in candidates:
+                    if classify(candidate) not in SAFE_ACTIONS:
+                        continue
+                    attempt = action_signature(run, {"tool": "click_element", "control": candidate.model_dump()})
+                    if attempt in context.get("history", []) or context.get("suggested_page") == context.get("fingerprint"):
+                        continue
+                    await save_run(ctx, run, pageContext=context | {"suggested_page": context["fingerprint"]})
+                    await answer(ctx, run, call, {"state": "blocked", "reason": "use_click_element", "element": candidate.id})
                     return await view(ctx, task, run)
             if name == "request_approval":
                 if element is None:

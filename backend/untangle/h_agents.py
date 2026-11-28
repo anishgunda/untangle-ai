@@ -104,6 +104,7 @@ Use the newest observation_id, page state, classified controls and subscription 
 Use click_element for SAFE_NAVIGATION and LOCAL_UI_INTERACTION or a legacy navigable link.
 Open account and profile menus, toggle sidebars, switch tabs, open Settings and Billing,
 expand subscription controls, and dismiss informational popups yourself.
+If you receive use_click_element, try that control before requesting customer help again.
 Your objective is to reach the final cancellation confirmation independently.
 Use the fresh observation after each click or scroll. Observe again only when it is
 missing or stale. Reassess failed clicks and avoid repeating actions without page progress.

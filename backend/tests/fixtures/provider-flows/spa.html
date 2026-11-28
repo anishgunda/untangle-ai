@@ -2,12 +2,17 @@
 <title>Account workspace</title>
 <header>
   <button onclick="document.querySelector('aside').hidden = true"><svg width="16" height="16"><title>Close sidebar</title></svg></button>
-  <button aria-haspopup="menu" onclick="document.querySelector('[role=menu]').hidden = false">Open profile menu</button>
+  <button aria-haspopup="menu" aria-expanded="false" data-state="closed" onpointerdown="openProfile(this)"><svg width="16" height="16" aria-hidden="true"></svg></button>
   <div role="menu" hidden><div role="menuitem" tabindex="0" onclick="openSettings()">Settings</div></div>
 </header>
 <aside>Workspace navigation</aside>
 <main><h1>Workspace</h1></main>
 <script>
+function openProfile(trigger) {
+    trigger.setAttribute("aria-expanded", "true");
+    trigger.dataset.state = "open";
+    document.querySelector('[role=menu]').hidden = false;
+}
 function openSettings() {
     setTimeout(() => {
         history.pushState({}, "", "/settings");

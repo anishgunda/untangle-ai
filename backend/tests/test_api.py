@@ -572,9 +572,12 @@ async def test_real_extension_fixture(api, monkeypatch):
             return {"pending_tool_calls": [next_call]}
         command = body["tool_req"]["id"]
         if command == "first":
-            observation = body["result"]
-            element = next(entry["id"] for entry in observation["controls"] if entry["label"] == "Billing")
-            next_call = {"id": "expand", "tool_name": "click_element", "args": {"element": element}}
+            assert any(entry["label"] == "Billing" for entry in body["result"]["controls"])
+            next_call = {"id": "handoff", "tool_name": "request_user_input",
+                         "args": {"reason": "MANUAL_ONLY_STEP", "message": "Open billing manually."}}
+        elif command == "handoff":
+            assert body["result"]["reason"] == "use_click_element"
+            next_call = {"id": "expand", "tool_name": "click_element", "args": {"element": body["result"]["element"]}}
         elif command == "expand":
             observation = body["result"]
             element = next(entry["id"] for entry in observation["controls"] if entry["label"] == "Manage membership")

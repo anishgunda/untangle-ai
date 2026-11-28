@@ -59,8 +59,15 @@ async function inspectProvider(origin, command) {
             return null;
         return /^(?:\/[a-z0-9][a-z0-9._-]*)+\/?$/i.test(next.pathname) ? next : null;
     }
+    function menuTrigger(node) {
+        return node.getAttribute("role") !== "menuitem" &&
+            node.getAttribute("aria-haspopup") === "menu" && node.hasAttribute("aria-expanded");
+    }
     function describe(node, id) {
-        const labelText = label(node);
+        const rawLabel = label(node);
+        const labelText = menuTrigger(node) && node.getAttribute("aria-expanded") === "false" &&
+            (!rawLabel || /^(?:open )?(?:user|account|profile) menu$/i.test(rawLabel))
+            ? "Open profile menu" : rawLabel;
         const dialog = node.closest('dialog[open],[role="dialog"],[role="alertdialog"]');
         const ariaRole = node.getAttribute("role");
         const role = ["link", "tab", "menuitem", "button"].includes(ariaRole) ? ariaRole :
@@ -102,7 +109,7 @@ async function inspectProvider(origin, command) {
         }
         return { id, label: labelText, role, kind, destination, context, effect_hint };
     }
-    async function clickAndSettle(node) {
+    async function clickAndSettle(node, kind) {
         // Catch client-side renders and route changes without waiting for background traffic.
         await new Promise(resolve => {
             let quiet;
@@ -122,8 +129,22 @@ async function inspectProvider(origin, command) {
             });
             const deadline = setTimeout(done, 650);
             const dialog = node.closest("dialog[open]");
-            if (describe(node, "").kind === "dismiss" && dialog) dialog.close();
-            else node.click();
+            if (kind === "dismiss" && dialog) {
+                dialog.close();
+                return;
+            }
+            if (menuTrigger(node) && node.matches('[data-state="closed"][aria-expanded="false"]')) {
+                // Pointer-driven menu libraries may never listen for a click on the trigger.
+                node.dispatchEvent(new PointerEvent("pointerdown", {
+                    bubbles: true, cancelable: true, composed: true, button: 0, buttons: 1,
+                    pointerType: "mouse", isPrimary: true,
+                }));
+                queueMicrotask(() => {
+                    if (node.isConnected && node.matches('[data-state="closed"][aria-expanded="false"]')) node.click();
+                });
+                return;
+            }
+            node.click();
         });
     }
     if (command.tool === "scroll_page") {
@@ -147,7 +168,7 @@ async function inspectProvider(origin, command) {
                 if (!["dismiss", "expand", "tab", "scoped_ui", "prime_menu"].includes(current.kind) || command.directUrl)
                     return { state: "blocked" };
                 globals.untanglePage?.clear();
-                await clickAndSettle(entry.node);
+                await clickAndSettle(entry.node, current.kind);
                 return { state: "ok" };
             }
             if (expected.action_class !== "SAFE_NAVIGATION")
@@ -171,7 +192,9 @@ async function inspectProvider(origin, command) {
     }
     const priority = (node) => {
         const text = label(node);
-        if (prime && (primeMenuLabel.test(text) || /^end (?:my |your )?membership$/i.test(text))) return 3;
+        if (prime && (primeMenuLabel.test(text) || /^end (?:my |your )?membership$/i.test(text))) return 4;
+        if ((menuTrigger(node) && node.getAttribute("aria-expanded") === "false") ||
+            /^(?:settings|billing|(?:manage )?(?:my |your )?(?:subscription|membership))$/i.test(text)) return 3;
         return /\b(cancel|cancellation|renewal)\b/i.test(text) ? 2 : Number(!!navigation(node));
     };
     const candidates = Array.from(document.querySelectorAll("a[href],button,summary,[role=button],[role=tab],[role=menuitem],[role=link]"))
