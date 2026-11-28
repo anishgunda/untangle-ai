@@ -13,13 +13,25 @@ import { taskService } from "@/services";
 import { canAdvance, isTerminal } from "@/lib/task-status";
 import { scenarios, type AgentTaskStatus, type CancellationTask, type Scenario, type Subscription } from "@/types/domain";
 import { BrowserViewer } from "./browser-viewer";
+import { AccountCancellation } from "./live-workspace";
 
 const labels: Record<AgentTaskStatus, string> = {
   created: "Ready", starting: "Starting", running: "In progress", waiting_for_login: "Waiting for sign-in", waiting_for_approval: "Approval needed", paused: "Paused", verifying: "Verifying", completed: "Verified", failed: "Provider error", cancelled: "Ended",
 };
 const scenarioLabels: Record<Scenario, string> = { standard: "Standard cancellation", login: "Login required", confusing: "Confusing cancellation flow", error: "Provider error" };
 
-export function CancellationExperience({ item, requested, children }: { item: Subscription; requested: boolean; children: (launch: () => void) => React.ReactNode }) {
+interface CancellationProps {
+  item: Subscription;
+  requested: boolean;
+  children: (launch: () => void) => React.ReactNode;
+}
+
+export function CancellationExperience(props: CancellationProps) {
+  const { data } = useWorkspace();
+  return data?.mode === "account" ? <AccountCancellation {...props} /> : <SimulatedCancellation {...props} />;
+}
+
+function SimulatedCancellation({ item, requested, children }: CancellationProps) {
   const { data, run, refresh, error } = useWorkspace();
   const latest = data?.tasks.find(task => task.subscriptionId === item.id);
   const [hiddenTask, setHiddenTask] = useState<string>();

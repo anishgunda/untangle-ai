@@ -60,14 +60,15 @@ async def history(db: AsyncSession, owner: Owner, currency: str) -> list[dict]:
     return [{"month": row["month"].strftime("%b"), "spend": ((row["annualMinor"] + 6) // 12) / 100} for row in rows]
 
 
-async def simulated_forecast(db: AsyncSession, owner: Owner, currency: str) -> float:
+async def avoided_forecast(db: AsyncSession, owner: Owner, currency: str, *, simulated: bool) -> float:
     query = text("""
         SELECT COALESCE(SUM(("metadata"->>'annualMinor')::bigint), 0)::bigint
         FROM untangle."ActivityEvent"
         WHERE "workspaceId" = CAST(:owner AS uuid) AND "eventType" = 'completed'
-          AND "metadata"->>'simulated' = 'true' AND "metadata"->>'currency' = :currency
+          AND "metadata"->>'simulated' = :simulated AND "metadata"->>'currency' = :currency
     """)
-    return (await db.execute(query, {"owner": owner.id, "currency": currency})).scalar_one() / 100
+    return (await db.execute(query, {"owner": owner.id, "currency": currency,
+                                    "simulated": str(simulated).lower()})).scalar_one() / 100
 
 
 async def summary(db: AsyncSession, owner: Owner) -> dict:
@@ -104,8 +105,9 @@ async def savings(db: AsyncSession, owner: Owner, currency: str | None) -> dict:
     rows = active(await current_rows(db, owner), selected)
     options = overlaps(rows)
     return {"currency": selected, "potential": sum(map(annual_minor, options)) / 100, "actualConfirmed": 0,
+            "verifiedAvoidedAnnualForecast": await avoided_forecast(db, owner, selected, simulated=False),
             "opportunities": [{"item": subscription_view(row), "annual": annual_minor(row) / 100} for row in options],
-            "simulatedAvoidedAnnualForecast": await simulated_forecast(db, owner, selected)}
+            "simulatedAvoidedAnnualForecast": await avoided_forecast(db, owner, selected, simulated=True)}
 
 
 async def workspace(db: AsyncSession, owner: Owner, identifier) -> dict:
@@ -119,5 +121,6 @@ async def workspace(db: AsyncSession, owner: Owner, identifier) -> dict:
         "mode": owner.mode, "subscriptions": [subscription_view(row) for row in rows],
         "settings": options, "tasks": tasks, "activities": recent["items"], "subscriptionActivity": detail["items"],
         "summary": totals(rows, currency), "history": await history(db, owner, currency),
-        "simulatedAvoidedAnnualForecast": await simulated_forecast(db, owner, currency),
+        "simulatedAvoidedAnnualForecast": await avoided_forecast(db, owner, currency, simulated=True),
+        "verifiedAvoidedAnnualForecast": await avoided_forecast(db, owner, currency, simulated=False),
     }

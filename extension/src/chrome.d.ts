@@ -1,0 +1,26 @@
+type ChromeTab = { id?: number; windowId: number; index: number; incognito?: boolean; splitViewId?: number };
+type ExternalSender = { origin?: string; url?: string; tab?: ChromeTab; frameId?: number };
+declare const chrome: {
+  runtime: { id: string; getURL(path: string): string; onMessageExternal: {
+    addListener(listener: (message: unknown, sender: ExternalSender, respond: (value: unknown) => void) => boolean): void;
+  } };
+  tabs: {
+    create(options: { url: string; active?: boolean; openerTabId?: number; windowId?: number; index?: number; splitWithTabId?: number }): Promise<ChromeTab>;
+    createSplit?: (ids: [number, number]) => Promise<number>;
+    get(id: number): Promise<ChromeTab>;
+    remove(id: number): Promise<void>;
+    update(id: number, options: { active: boolean }): Promise<ChromeTab>;
+    onRemoved: { addListener(handler: (id: number) => void): void };
+  };
+  windows: { create(options: { url: string; type: "popup"; width: number; height: number }): Promise<unknown> };
+  permissions: { contains(options: { origins: string[] }): Promise<boolean>; request(options: { origins: string[] }): Promise<boolean> };
+  scripting: { executeScript<Args extends unknown[], Result>(options: {
+    target: { tabId: number }; func: (...args: Args) => Result; args: Args;
+  }): Promise<{ result?: Result }[]> };
+  storage: { session: {
+    get(key?: string): Promise<Record<string, unknown>>; set(data: Record<string, unknown>): Promise<void>;
+    remove(key: string): Promise<void>;
+  } };
+  alarms: { create(name: string, info: { when: number }): void; clear(name: string): Promise<boolean>;
+    onAlarm: { addListener(handler: (alarm: {name: string}) => void): void } };
+};

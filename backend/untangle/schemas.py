@@ -250,6 +250,7 @@ class SavingsOut(BaseModel):
     opportunities: list[OpportunityOut]
     actualConfirmed: int
     simulatedAvoidedAnnualForecast: float
+    verifiedAvoidedAnnualForecast: float
 
 
 class WorkspaceOut(BaseModel):
@@ -262,6 +263,7 @@ class WorkspaceOut(BaseModel):
     summary: CurrencyTotals
     history: list[TrendPoint]
     simulatedAvoidedAnnualForecast: float
+    verifiedAvoidedAnnualForecast: float
 
 
 class Pagination(Input):

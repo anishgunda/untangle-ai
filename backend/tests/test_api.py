@@ -96,6 +96,76 @@ async def test_authentication_and_empty_provisioning(api):
 
 
 @pytest.mark.asyncio
+async def test_live_browser_tool_loop_requires_provider_evidence(api, monkeypatch):
+    from untangle import live_browser
+
+    client, prefix, _, _ = api
+    monkeypatch.setenv("HAI_API_KEY", "test-transport")
+    monkeypatch.setenv("LIVE_PROVIDER_ORIGINS", live_browser.FIXTURE)
+    settings.cache_clear()
+    calls = [
+        {"id": "observe", "tool_name": "observe_page", "args": {}},
+        {"id": "approval", "tool_name": "request_approval", "args": {"message": "No cancellation fee."}},
+        {"id": "inconclusive", "tool_name": "verify_cancellation", "args": {}},
+        {"id": "receipt", "tool_name": "verify_cancellation", "args": {}},
+    ]
+    answered = []
+
+    async def start_h(_task):
+        return "fixture-session"
+
+    async def h_request(method, path, body=None):
+        if path.endswith("/status"):
+            return {"status": "awaiting_tool_results", "pending_tool_calls": [calls[len(answered)]]}
+        assert method == "POST" and path.endswith("/tool_results")
+        assert body["tool_req"] == calls[len(answered)]
+        answered.append(body["tool_req"]["id"])
+        return {}
+
+    monkeypatch.setattr(live_browser, "start_h_session", start_h)
+    monkeypatch.setattr(live_browser, "h_request", h_request)
+    base = API + "/live-cancellations"
+    headers = auth(prefix + "_owner") | {"Origin": ORIGIN}
+    other = auth(prefix + "_other") | {"Origin": ORIGIN}
+    assert (await client.post(base, headers={"Origin": ORIGIN}, json={"subscriptionId": str(uuid4())})).status_code == 401
+    item = result(await client.post(API + "/subscriptions", headers=headers, json=PRICE | {"website": live_browser.FIXTURE + "/"}), 201)
+    task = result(await client.post(base, headers=headers, json={"subscriptionId": item["id"]}), 200)
+    path = base + "/" + task["id"]
+    grant = {"capability": task["capability"]}
+    current = base + "/subscriptions/" + item["id"]
+    assert result(await client.get(current, headers=headers), 200)["task"]["id"] == task["id"]
+    assert (await client.get(current, headers=other)).status_code == 404
+    assert (await client.post(path + "/poll", headers=other, json=grant)).status_code == 404
+    assert (await client.post(path + "/poll", headers=headers, json={"capability": "f" * 64})).status_code == 404
+    assert result(await client.post(path + "/poll", headers=headers, json=grant), 200)["status"] == "running"
+    command = result(await client.post(path + "/poll", headers=headers, json=grant), 200)["command"]
+    assert command["tool"] == "observe_page"
+    observed = grant | {"callId": command["id"], "state": "auth"}
+    assert result(await client.post(path + "/result", headers=headers, json=observed), 200)["status"] == "waiting_for_login"
+    assert answered == []
+    ready = grant | {"action": "ready"}
+    assert result(await client.post(path + "/control", headers=headers, json=ready), 200)["status"] == "running"
+    approval = result(await client.post(path + "/poll", headers=headers, json=grant), 200)["approval"]
+    assert result(await client.get(API + "/subscriptions/" + item["id"], headers=headers), 200)["status"] == "active"
+    approve = grant | {"action": "approve", "approvalId": approval["id"]}
+    assert result(await client.post(path + "/control", headers=headers, json=approve), 200)["status"] == "verifying"
+    command = result(await client.post(path + "/poll", headers=headers, json=grant), 200)["command"]
+    ambiguous = grant | {"callId": command["id"], "state": "ok", "evidence": ["Would you like to cancel?"]}
+    assert result(await client.post(path + "/result", headers=headers, json=ambiguous), 200)["status"] == "verifying"
+    assert result(await client.get(API + "/subscriptions/" + item["id"], headers=headers), 200)["status"] == "active"
+    command = result(await client.post(path + "/poll", headers=headers, json=grant), 200)["command"]
+    receipt = grant | {"callId": command["id"], "state": "ok", "evidence": ["Membership cancelled"]}
+    completed = result(await client.post(path + "/result", headers=headers, json=receipt), 200)
+    assert completed["status"] == "completed" and completed["outcome"] == "immediate"
+    assert result(await client.post(path + "/result", headers=headers, json=receipt), 200)["status"] == "completed"
+    assert answered == ["observe", "approval", "inconclusive", "receipt"]
+    assert result(await client.get(API + "/subscriptions/" + item["id"], headers=headers), 200)["status"] == "cancelled"
+    savings = result(await client.get(API + "/savings?currency=GBP", headers=headers), 200)
+    assert savings["verifiedAvoidedAnnualForecast"] == 191.88
+    assert savings["simulatedAvoidedAnnualForecast"] == 0
+
+
+@pytest.mark.asyncio
 async def test_subscription_crud_and_cross_user_isolation(api):
     client, prefix, _, _ = api
     owner, stranger = auth(prefix + "_a"), auth(prefix + "_b")
@@ -158,9 +228,14 @@ async def test_demo_cookie_isolation_reset_and_exit(api):
 
 
 @pytest.mark.asyncio
-async def test_only_verified_approval_cancels_and_concurrency_is_safe(api):
-    client, prefix, _, _ = api
+@pytest.mark.parametrize("guest", [True, False])
+async def test_simulated_approval_is_safe_and_only_changes_guest_subscriptions(api, guest):
+    client, prefix, _, demos = api
     headers = auth(prefix + "_a")
+    if guest:
+        headers = {"Origin": ORIGIN}
+        assert (await client.post(API + "/demo/session", headers=headers)).status_code in (200, 201, 303)
+        demos.add(security.demo_identity(client.cookies.get(security.DEMO_COOKIE))[0])
     sub = result(await client.post(API + "/subscriptions", headers=headers, json=PRICE), 201)
     task_payload = {"subscriptionId": sub["id"], "scenario": "login"}
     starts = await asyncio.gather(*(client.post(API + "/tasks/cancel", headers=headers, json=task_payload) for _ in range(2)))
@@ -189,8 +264,8 @@ async def test_only_verified_approval_cancels_and_concurrency_is_safe(api):
     assert result(await client.get(subscription_path, headers=headers), 200)["status"] == "active"
     await expire_step()
     assert result(await client.get(target, headers=headers), 200)["status"] == "completed"
-    assert result(await client.get(subscription_path, headers=headers), 200)["status"] == "cancelled"
-    assert result(await client.get(API + "/savings", headers=headers), 200)["simulatedAvoidedAnnualForecast"] == 191.88
+    assert result(await client.get(subscription_path, headers=headers), 200)["status"] == ("cancelled" if guest else "active")
+    assert result(await client.get(API + "/savings?currency=GBP", headers=headers), 200)["simulatedAvoidedAnnualForecast"] == 191.88
     async with sessions().begin() as tx:
         proof = (await tx.execute(select(CancellationConfirmation).where(CancellationConfirmation.c.taskId == UUID(task["id"])))).mappings().one()
         assert proof["evidenceMetadata"]["simulated"] is True

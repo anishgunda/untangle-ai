@@ -72,4 +72,5 @@ export interface WorkspaceData {
   summary: { currency: Currency; activeCount: number; yearly: number; monthly: number; potential: number };
   history: { month: string; spend: number }[];
   simulatedAvoidedAnnualForecast: number;
+  verifiedAvoidedAnnualForecast?: number;
 }

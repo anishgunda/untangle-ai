@@ -103,6 +103,10 @@ tbody small { font-weight: 450; color: var(--muted); }
 .settings-data + .settings-data { border-top: 1px solid var(--line); }
 .settings-save { justify-self: end; }
 .cancellation-layout { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 16px; align-items: stretch; }
+.local-cancellation { min-width: 0; }
+.local-cancellation .agent-actions, .local-cancellation .task-status { flex-wrap: wrap; }
+body:has(.local-cancellation) .sidebar, body:has(.local-cancellation) .desktop-collapse { display: none; }
+body:has(.local-cancellation) .app-content { margin-left: 0; }
 .agent-panel { padding: 17px; }
 .agent-header { display: flex; align-items: center; gap: 9px; }
 .agent-header h1 { font-weight: 670; font-size: 1.25rem; line-height: 1.2; letter-spacing: -.037em; }

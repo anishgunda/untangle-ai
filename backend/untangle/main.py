@@ -15,13 +15,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import JSONResponse, RedirectResponse
 from svix.webhooks import Webhook, WebhookVerificationError
 
-from . import analytics, records
+from . import analytics, live_browser, records
 from .agent import AgentContext, active_task, get_provider
 from .config import settings
 from .db import rate_sessions, session, sessions
 from .errors import ApiError
+from .h_agents import h_request
 from .middleware import PRIVATE_HEADERS, RequestGuards, error_response
-from .models import Workspace
+from .models import CancellationTask, Workspace
 from .schemas import (
     ActivityOut, ActivityQuery, ApprovalInput, Currency, Envelope, EventOut, Page, Preferences, ProfileOut,
     RenewalOut, SavingsOut, SettingsOut, SpendingOut, SubscriptionInput, SubscriptionOut, SubscriptionPatch,
@@ -47,10 +48,10 @@ def data(payload):
 
 
 @router.get("/health")
-async def health():
+async def health(request: Request):
     async with sessions().begin() as tx:
         await tx.execute(text("SELECT 1"))
-    return data({"status": "ok"})
+    return data({"status": "ok", "hAgents": request.app.state.h_agents})
 
 
 @router.get("/workspace", response_model=Envelope[WorkspaceOut], response_model_exclude_none=True)
@@ -93,6 +94,11 @@ async def delete_subscription(db: Tx, owner: Viewer, identifier: UUID):
     context = AgentContext(db, owner)
     running = await active_task(context, identifier)
     if running:
+        mode = (await db.execute(select(CancellationTask.c.mode).where(
+            CancellationTask.c.workspaceId == owner.id, CancellationTask.c.id == running,
+        ))).scalar_one()
+        if mode == "live":
+            raise ApiError(409, "live_task_active", "Stop the live cancellation before deleting this subscription.")
         await get_provider().cancel_task(context, running)
     await records.remove_subscription(db, owner, item)
     return data(None)
@@ -276,7 +282,16 @@ async def webhook(request: Request, db: Tx):
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
+async def lifespan(app: FastAPI):
+    app.state.h_agents = "not_configured"
+    if settings().hai_api_key:
+        try:
+            await h_request("GET", "agents")
+        except ApiError as error:
+            app.state.h_agents = "unavailable"
+            logger.warning("H Agents startup check failed (%s)", error.code)
+        else:
+            app.state.h_agents = "connected"
     yield
     for factory in (sessions, rate_sessions):
         if factory.cache_info().currsize:
@@ -311,6 +326,7 @@ def create_app() -> FastAPI:
         return response
 
     app.include_router(router)
+    app.include_router(live_browser.router)
     app.add_middleware(RequestGuards)
     app.add_middleware(CORSMiddleware, allow_origins=list(settings().origins), allow_credentials=True,
                        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],

@@ -21,7 +21,8 @@ def execute_ddl(filename: str) -> None:
 
 def upgrade() -> None:
     inspector = inspect(op.get_bind())
-    expected = {table.name: {column.name for column in table.columns} for table in metadata.tables.values()}
+    tables = [table for table in metadata.tables.values() if table.name != "LiveBrowserRun"]
+    expected = {table.name: {column.name for column in table.columns} for table in tables}
     existing = set(inspector.get_table_names(schema=SCHEMA))
     if not existing.intersection(expected):
         execute_ddl("0001_initial.sql")
@@ -43,7 +44,7 @@ def upgrade() -> None:
         actual = {check["name"] for check in inspector.get_check_constraints(table, schema=SCHEMA)}
         if not names <= actual:
             raise RuntimeError(f"Existing Untangle schema is missing constraints on {table}.")
-    for table in metadata.tables.values():
+    for table in tables:
         expected_keys = {key.name for key in table.foreign_key_constraints}
         actual_keys = {key["name"] for key in inspector.get_foreign_keys(table.name, schema=SCHEMA)}
         if not expected_keys <= actual_keys:

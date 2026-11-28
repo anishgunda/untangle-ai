@@ -31,7 +31,7 @@ export function Details({ id, requested }: { id: string; requested: boolean }) {
         <div className="button-row details-actions">
           <Button onClick={() => { markModalTrigger(); setEdit(true); }}><Pencil size={16} /> Edit</Button>
           <Button variant="ghost" aria-label="Delete subscription" onClick={() => { markModalTrigger(); setRemove(true); }}><Trash2 size={16} /></Button>
-          {item.status === "active" && <Button id="launch-cancellation" variant="primary" onClick={launch}><Sparkles size={17} /> Cancel with Untangle</Button>}
+          {item.status === "active" && (item.autoRenew || data.mode === "demo") && <Button id="launch-cancellation" variant="primary" onClick={launch}><Sparkles size={17} /> Cancel with Untangle</Button>}
         </div>
       </section>
       <div className="dashboard-grid details-grid">

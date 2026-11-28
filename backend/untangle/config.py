@@ -18,6 +18,10 @@ class Settings(BaseSettings):
     app_origins: str = "http://localhost:3000,http://127.0.0.1:3000,http://127.0.0.1:3100"
     demo_session_secret: str = ""
     demo_cookie_secure: bool = True
+    hai_api_key: str = ""
+    hai_api_base_url: str = "https://agp.eu.hcompany.ai"
+    hai_model: str = ""
+    live_provider_origins: str = "https://www.amazon.com,https://www.amazon.co.uk"
 
     @property
     def origins(self) -> tuple[str, ...]:

@@ -133,13 +133,14 @@ async def verify_receipt(context: AgentContext, prior: Record, item: Record, ste
     ))).scalar_one_or_none()
     if not approved or step.stage != "receipt":
         raise ApiError(409, "verification_required", "The cancellation requires an approved simulated receipt.")
-    cancelled = (await db.execute(update(Subscription).where(*plan_filter(owner), Subscription.c.id == item["id"],
-                                                              Subscription.c.status == "active")
-                                   .values(status="cancelled", autoRenew=False, cancelledAt=at, updatedAt=at)
-                                   .returning(Subscription))).mappings().one_or_none()
-    if cancelled is None:
-        raise ApiError(409, "already_cancelled", "This subscription is already marked cancelled.")
-    await revision(db, cancelled, at)
+    if owner.mode == "demo":
+        cancelled = (await db.execute(update(Subscription).where(*plan_filter(owner), Subscription.c.id == item["id"],
+                                                                  Subscription.c.status == "active")
+                                       .values(status="cancelled", autoRenew=False, cancelledAt=at, updatedAt=at)
+                                       .returning(Subscription))).mappings().one_or_none()
+        if cancelled is None:
+            raise ApiError(409, "already_cancelled", "This subscription is already marked cancelled.")
+        await revision(db, cancelled, at)
     await db.execute(insert(CancellationConfirmation).values(
         taskId=prior["id"], workspaceId=owner.id, subscriptionId=item["id"], verifiedAt=at,
         evidenceMetadata={"simulated": True, "method": "demo_receipt"},
@@ -150,6 +151,8 @@ async def advance(context: AgentContext, identifier: UUID, action: Action, appro
     db, owner = context.db, context.owner
     at = now()
     prior = await owned_task(context, identifier)
+    if prior["mode"] != "demo":
+        raise missing("Demo task")
     step = transition(prior, action)
     if action == "tick" and (step is None or prior["dueAt"] is None or prior["dueAt"] > at):
         return await task_view(context, prior)
@@ -207,6 +210,8 @@ class MockCancellationAgentProvider(CancellationAgentProvider):
                                                CancellationTask.c.status.not_in(TERMINAL))
         existing = (await db.execute(stmt)).mappings().one_or_none()
         if existing:
+            if existing["mode"] != "demo":
+                raise ApiError(409, "live_task_active", "A live cancellation is already open for this subscription.")
             return await task_view(context, existing)
         at = now()
         row = (await db.execute(insert(CancellationTask).values(
@@ -254,7 +259,8 @@ async def active_task(context: AgentContext, subscription_id: UUID) -> UUID | No
 async def reconcile(context: AgentContext, provider: CancellationAgentProvider) -> None:
     query = (
         select(CancellationTask.c.id).join(Subscription, Subscription.c.id == CancellationTask.c.subscriptionId)
-        .where(CancellationTask.c.workspaceId == context.owner.id, CancellationTask.c.dueAt <= now(), *plan_filter(context.owner))
+        .where(CancellationTask.c.workspaceId == context.owner.id, CancellationTask.c.mode == "demo",
+               CancellationTask.c.dueAt <= now(), *plan_filter(context.owner))
         .order_by(CancellationTask.c.dueAt).limit(20)
     )
     for identifier in (await context.db.execute(query)).scalars():
@@ -267,7 +273,7 @@ async def selected_tasks(context: AgentContext, provider: CancellationAgentProvi
     query = (
         select(CancellationTask.c.id).join(Subscription, Subscription.c.id == CancellationTask.c.subscriptionId)
         .where(CancellationTask.c.workspaceId == context.owner.id, CancellationTask.c.subscriptionId == subscription_id,
-               *plan_filter(context.owner))
+               CancellationTask.c.mode == "demo", *plan_filter(context.owner))
         .order_by(CancellationTask.c.createdAt.desc(), CancellationTask.c.id.desc()).limit(1)
     )
     identifier = (await context.db.execute(query)).scalar_one_or_none()

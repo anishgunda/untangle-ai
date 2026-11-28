@@ -16,12 +16,14 @@ export function Savings() {
   const options = opportunities(active);
   const projected = options.reduce((sum, option) => sum + option.annual, 0);
   const simulated = data.simulatedAvoidedAnnualForecast;
+  const guest = data.mode === "demo";
+  const verified = data.verifiedAvoidedAnnualForecast ?? 0;
   const sample = options[0]?.item ?? active[0];
   return <PageMotion>
     <PageHeading title="Savings" description={`Review recurring costs and potential savings in ${currency}.`} />
     <div className="summary-grid">
       <section className="panel metric"><div className="metric-top"><h2>Estimated annual savings</h2><span className="soft-icon tone-violet"><PiggyBank size={19} /></span></div><strong className="metric-value">{money(projected, currency)}</strong><p>If you cancel the overlapping plans below</p></section>
-      <section className="panel metric"><div className="metric-top"><h2>Simulated avoided charges</h2><span className="soft-icon tone-mint"><CircleCheck size={19} /></span></div><strong className="metric-value">{money(simulated, currency)}</strong><p>Annual forecast from verified demo cancellations. Confirmed real savings are unavailable.</p></section>
+      <section className="panel metric"><div className="metric-top"><h2>{guest ? "Simulated avoided charges" : "Verified cancellation forecast"}</h2><span className="soft-icon tone-mint"><CircleCheck size={19} /></span></div><strong className="metric-value">{money(guest ? simulated : verified, currency)}</strong><p>{guest ? "Annual forecast from verified demo cancellations." : "Projected annual charges avoided after provider confirmation."}</p></section>
     </div>
     <div className="dashboard-grid">
       <Panel title="Savings opportunities" description="Review whether you use these services enough to keep paying for them.">

@@ -1,0 +1,46 @@
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
+const directory = fileURLToPath(new URL(".", import.meta.url));
+const require = createRequire(import.meta.url);
+
+const destinations = [
+  "https://untangle-ai-three.vercel.app", "http://localhost:3000", "http://127.0.0.1:3000",
+  ...(process.env.UNTANGLE_APP_ORIGINS || "").split(",").filter(Boolean),
+];
+const providers = [
+  "https://www.amazon.com", "https://www.amazon.co.uk", "http://127.0.0.1:4173",
+  ...(process.env.UNTANGLE_PROVIDER_ORIGINS || "").split(",").filter(Boolean),
+];
+function origins(list) {
+  return [...new Set(list.map(value => {
+    const input = value.trim();
+    const url = new URL(input);
+    if (url.origin !== input || (url.protocol !== "https:" && !["localhost", "127.0.0.1"].includes(url.hostname))) {
+      throw new Error("Use exact HTTPS origins or loopback HTTP origins.");
+    }
+    return input;
+  }))];
+}
+const apps = origins(destinations);
+const sites = origins(providers);
+const patterns = list => [...new Set(list.map(value => {
+  const url = new URL(value);
+  return url.protocol + "//" + url.hostname + "/*";
+}))];
+const output = resolve(directory, "dist");
+mkdirSync(output, { recursive: true });
+execFileSync(process.execPath, [require.resolve("typescript/bin/tsc"), "-p", resolve(directory, "tsconfig.json")], { stdio: "inherit" });
+writeFileSync(resolve(output, "config.js"), "export const apps = " + JSON.stringify(apps) + ";\nexport const providers = " + JSON.stringify(sites) + ";");
+writeFileSync(resolve(output, "manifest.json"), JSON.stringify({
+  manifest_version: 3, name: "Untangle AI", version: "0.1.0", description: "Connects Untangle to your provider tab.",
+  minimum_chrome_version: "106", incognito: "not_allowed",
+  background: {service_worker: "worker.js", type: "module"},
+  externally_connectable: {matches: patterns(apps)},
+  permissions: ["storage", "scripting", "alarms"], optional_host_permissions: patterns(sites),
+  action: {default_popup: "permissions.html"},
+}, null, 2));
+copyFileSync(resolve(directory, "permissions.html"), resolve(output, "permissions.html"));

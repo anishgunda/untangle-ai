@@ -99,8 +99,8 @@ async def get_subscription(db: AsyncSession, owner: Owner, identifier: UUID) -> 
     return row
 
 
-async def audit(db: AsyncSession, row: Record, event: str, detail: str, at=None) -> None:
-    metadata = {"simulated": True, "currency": row["currency"], "annualMinor": annual_minor(row)} if event == "completed" else None
+async def audit(db: AsyncSession, row: Record, event: str, detail: str, at=None, *, simulated: bool = True) -> None:
+    metadata = {"simulated": simulated, "currency": row["currency"], "annualMinor": annual_minor(row)} if event == "completed" else None
     await db.execute(insert(ActivityEvent).values(workspaceId=row["workspaceId"], subscriptionId=row["id"], eventType=event,
                                                   title=row["providerName"], description=detail, metadata=metadata, createdAt=at or now()))
 

@@ -40,7 +40,7 @@ Supabase can supply PostgreSQL. Use a pooled runtime URL for `DATABASE_URL` and 
 
 - A `User` maps one Clerk identity to an account workspace. New accounts start empty. Demo visitors each get an independently seeded workspace and an eight-hour signed, HttpOnly cookie. Reset reseeds that workspace. Exit deletes it. Expired namespaces are rejected and are cleaned up at demo creation or by running `python -m untangle.maintenance` from `backend`. Use `--seed-demo` for a temporary database fixture.
 - `Subscription` uses integer minor units for prices. `SubscriptionRevision` supplies recorded spending history. `ActivityEvent` and `UserSettings` hold audit events and preferences. Each financial total is scoped to one currency. Savings distinguish potential savings, simulated avoided charges, and confirmed real savings.
-- `CancellationTask`, `AgentEvent`, `AgentApproval` and `CancellationConfirmation` record the simulation. Subscription status changes only after server verification of an approved simulation. Database row locks, composite foreign keys and the active-task unique index enforce tenant isolation and prevent duplicate tasks and approvals.
+- `CancellationTask`, `AgentEvent`, `AgentApproval` and `CancellationConfirmation` record both cancellation paths. `LiveBrowserRun` tracks the task grant, H session and pending tool call. The live path records a verified result after the user confirms on the provider site.
 - FastAPI derives the owner from the verified Clerk session or demo cookie. API bodies reject extra fields. The API applies request size limits, strict origin checks, signed webhook validation, and database-backed throttling on sensitive actions.
 
 ### Migrating an existing database
@@ -61,6 +61,8 @@ The API uses `{ data }` for successful JSON responses and `{ error: { code, mess
 | `GET /activity`, `GET /savings`, `GET, PATCH /settings` | Paginated audit events, savings estimates and preferences. |
 | `POST /tasks/cancel`, `GET /tasks/:id`, `GET /tasks/:id/events` | Start and read a simulation. |
 | `POST /tasks/:id/{pause,resume,approve,reject,login,exit}` | Control the simulation. Approval and rejection require `approvalId`. |
+| `POST /live-cancellations`, `GET /live-cancellations/subscriptions/:id` | Start or recover an authenticated live cancellation. |
+| `POST /live-cancellations/:id/{poll,result,control}` | Coordinate the agent, task-specific browser tab and customer controls. |
 | `POST, DELETE /demo/session`, `POST /demo/session/exit`, `POST /demo/reset` | Open, exit and reset anonymous demos. |
 | `POST /webhooks/clerk` | Process signed identity lifecycle events. |
 
@@ -70,4 +72,4 @@ Run `npm run typecheck`, `npm run lint`, `npm test`, and `npm run build` from th
 
 Run `npx playwright install chromium` and `npm run test:e2e` from the root with the Python environment active. Playwright launches the local FastAPI and Next.js servers. Set `PLAYWRIGHT_API_EXTERNAL=1` to use an already-running API. Set `PLAYWRIGHT_USE_BUILD=1` to test an existing production build. The optional hosted Clerk browser test uses Clerk development keys and `CLERK_TEST_USER_EMAIL`.
 
-The backend lives in `backend/untangle`, migrations in `backend/alembic`, the frontend API adapters in `src/services`, and the existing UI in `src/features`. The [Phase 3 integration guide](docs/phase-3-agents.md) documents the Python provider contract and the future streaming boundary.
+The backend lives in `backend/untangle`, migrations in `backend/alembic`, the frontend API adapters in `src/services`, and the UI in `src/features`. The [local Chrome integration guide](docs/live-cancellation.md) covers the H API configuration, extension installation, fixture demo, and deployment.

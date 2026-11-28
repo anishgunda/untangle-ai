@@ -1,5 +1,7 @@
 # Phase 3 cancellation integration
 
+See the [local Chrome integration guide](live-cancellation.md) for the live implementation and demo setup. The provider contract below documents the original simulator.
+
 `backend/untangle/agent.py` defines the asynchronous `CancellationAgentProvider` abstraction. The current factory, `get_provider()`, returns `MockCancellationAgentProvider`. Routes supply `AgentContext`, which contains the authorized `Owner` and SQLAlchemy `AsyncSession`.
 
 ```python

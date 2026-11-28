@@ -12,7 +12,7 @@ BillingCycleType = ENUM("weekly", "monthly", "quarterly", "yearly", name="Billin
 CategoryType = ENUM("Entertainment", "Productivity", "Lifestyle", "Storage", "Other", name="Category", schema=SCHEMA, create_type=False)
 SubscriptionStatusType = ENUM("active", "cancelled", name="SubscriptionStatus", schema=SCHEMA, create_type=False)
 TaskStatusType = ENUM("created", "starting", "running", "waiting_for_login", "waiting_for_approval", "paused", "verifying", "completed", "failed", "cancelled", name="TaskStatus", schema=SCHEMA, create_type=False)
-TaskModeType = ENUM("demo", name="TaskMode", schema=SCHEMA, create_type=False)
+TaskModeType = ENUM("demo", "live", name="TaskMode", schema=SCHEMA, create_type=False)
 ScenarioType = ENUM("standard", "login", "confusing", "error", name="Scenario", schema=SCHEMA, create_type=False)
 BrowserStageType = ENUM("account", "login", "membership", "help", "offer", "receipt", "error", name="BrowserStage", schema=SCHEMA, create_type=False)
 ApprovalDecisionType = ENUM("pending", "approved", "rejected", name="ApprovalDecision", schema=SCHEMA, create_type=False)
@@ -152,6 +152,23 @@ AgentApproval = Table(
     Column("decidedAt", TIMESTAMP(precision=3)),
     ForeignKeyConstraint(["workspaceId","taskId"], ["untangle.CancellationTask.workspaceId","untangle.CancellationTask.id"], name="AgentApproval_workspaceId_taskId_fkey", ondelete="CASCADE", onupdate="CASCADE"),
 )
+
+LiveBrowserRun = Table(
+    "LiveBrowserRun", metadata,
+    Column("taskId", UUID(as_uuid=True), primary_key=True),
+    Column("workspaceId", UUID(as_uuid=True), nullable=False),
+    Column("subscriptionId", UUID(as_uuid=True), nullable=False),
+    Column("capability", String(64), nullable=False),
+    Column("expiresAt", TIMESTAMP(precision=3), nullable=False),
+    Column("sessionId", String(80)),
+    Column("pending", JSONB),
+    Column("answered", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
+    Column("outcome", String(24)),
+    ForeignKeyConstraint(["workspaceId", "taskId", "subscriptionId"],
+                         ["untangle.CancellationTask.workspaceId", "untangle.CancellationTask.id", "untangle.CancellationTask.subscriptionId"],
+                         name="LiveBrowserRun_task_fkey", ondelete="CASCADE"),
+)
+
 
 CancellationConfirmation = Table(
     "CancellationConfirmation", metadata,
