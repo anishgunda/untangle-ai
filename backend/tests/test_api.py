@@ -223,7 +223,8 @@ async def test_cloud_cancellation_needs_no_extension_and_keeps_manual_handoff(ap
             return {"state": "auth"}
         return {"state": "ok", "evidence": ["Your subscription will not renew."]}
 
-    async def preview(browser_id):
+    async def preview(browser_id, target_id):
+        assert target_id == "target-fixture"
         assert browser_id == "browser-fixture"
         return "https://live.browserbase.com/fixture"
 

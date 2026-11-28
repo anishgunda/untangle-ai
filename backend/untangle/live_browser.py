@@ -284,7 +284,7 @@ async def browser_preview(db: Tx, owner: Viewer, task_id: UUID):
     task, run = await run_for(AgentContext(db, owner), task_id)
     if not run["browserTargetId"] or not run["browserSessionId"] or task["status"] in TERMINAL or run["expiresAt"] <= now():
         raise missing("Live browser")
-    return {"data": {"url": await preview_url(run["browserSessionId"])}}
+    return {"data": {"url": await preview_url(run["browserSessionId"], run["browserTargetId"])}}
 
 
 def dispatch(call):

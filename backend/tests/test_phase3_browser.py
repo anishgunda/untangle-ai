@@ -10,6 +10,16 @@ from untangle import cloud_browser, live_browser
 from untangle.browser_observation import ControlEvidence, classify
 from untangle.provider_routes import public_route
 
+
+@pytest.mark.asyncio
+async def test_preview_prefers_task_tab_and_supports_session_fallback(monkeypatch):
+    page_url = "https://browserbase.com/devtools-fullscreen/fixture"
+    session_url = "https://www.browserbase.com/devtools/fixture"
+    debug = {"pages": [{"id": "task-tab", "debuggerFullscreenUrl": page_url}], "debuggerUrl": session_url}
+    monkeypatch.setattr(cloud_browser, "browser_request", AsyncMock(return_value=debug))
+    assert await cloud_browser.preview_url("session", "task-tab") == page_url
+    assert await cloud_browser.preview_url("session", "other-tab") == session_url
+
 PROVIDER = "https://billing.vendor.example/subscription"
 LINK = "https://billing.vendor.example/cancellation-options"
 ID = "11111111-1111-4111-8111-111111111111"

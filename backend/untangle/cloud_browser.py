@@ -30,7 +30,7 @@ def browser_url(value, scheme):
     except (ValueError, TypeError, AttributeError):
         url = None
     if (not url or url.scheme != scheme or url.username is not None or url.password is not None
-            or not url.hostname or not url.hostname.endswith(".browserbase.com")):
+            or not url.hostname or not (url.hostname.endswith(".browserbase.com") or (scheme == "https" and url.hostname == "browserbase.com"))):
         raise ApiError(502, "browser_link", "The browser service did not return a valid session link.")
     return value
 
@@ -177,9 +177,15 @@ async def release_browser(browser_id):
         await disconnect_browser(browser_id)
 
 
-async def preview_url(browser_id):
+async def preview_url(browser_id, target_id):
     data = await browser_request("GET", "/" + browser_id + "/debug")
-    return browser_url(data.get("debuggerFullscreenUrl") or data.get("debuggerUrl"), "https")
+    pages = data.get("pages") or []
+    page = next((page for page in pages if page.get("id") == target_id), {})
+    for source in (page, data):
+        for key in ("debuggerFullscreenUrl", "debuggerUrl"):
+            if source.get(key):
+                return browser_url(source[key], "https")
+    raise ApiError(503, "preview_pending", "The browser is still preparing its live preview. Retry in a moment.")
 
 
 async def disconnect_browser(browser_id):

@@ -29,34 +29,6 @@ const manualMessages: Record<string, string> = {
   UNKNOWN_PAGE_STATE: "Check the page in the live browser, then continue.",
 };
 
-function AccountDiscovered({ task, item }: { task: LiveTask; item: Subscription }) {
-  const detail = task.discovery;
-  const field = (key: string) => detail?.fields[key]?.display;
-  const rows = [
-    ["Provider", detail?.provider || item.provider],
-    ["Plan", field("plan_name")],
-    ["Price", detail?.fields.price?.raw],
-    ["Billing frequency", field("billing_frequency")],
-    ["Next renewal", field("next_renewal")],
-    ["Subscription status", field("subscription_status")],
-    ["Auto-renewal", field("auto_renew")],
-    ["Cancellation terms", field("cancellation_terms")],
-  ] as const;
-  const outcome = task.status === "completed" ? {
-    immediate: "Cancelled", scheduled: "Cancellation scheduled", renewal_disabled: "Auto-renewal disabled", unverified: "Unknown",
-  }[task.outcome ?? "unverified"] : "Unknown";
-  return <section className="approval-card">
-    <h2>Account discovered</h2>
-    <dl className="discovery-details">{rows.map(([label, value], index) => <div key={label}>
-      <dt>{label}</dt>
-      <dd>{value || "Unknown"} <small>{value ? (index === 0 && !detail?.provider ? "Manually entered" : "Verified from provider page") : "Not yet confirmed"}</small></dd>
-    </div>)}
-    <div><dt>Cancellation status</dt><dd>{outcome} <small>{outcome === "Unknown" ? "Not yet confirmed" : "Verified from provider page"}</small></dd></div></dl>
-    {detail?.retention_offers.length ? <><h3>Retention offers shown</h3>
-      <ul>{detail.retention_offers.map(offer => <li key={offer.raw}>{offer.raw}</li>)}</ul></> : null}
-  </section>;
-}
-
 export function AccountCancellation({ item, requested, children }: {
   item: Subscription; requested: boolean; children: (launch: () => void) => ReactNode;
 }) {
@@ -104,6 +76,7 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
   const latest = useRef(task);
   const header = useRef<HTMLHeadingElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
+  const reconnectedTask = useRef<string | null>(null);
 
   const update = useCallback((value: LiveTask) => {
     latest.current = value;
@@ -120,12 +93,23 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
     queryKey: ["live-browser-preview", taskId],
     queryFn: ({ signal }) => liveCancellation.preview(task!, signal),
     enabled: cloud && active && Boolean(task?.browserReady),
-    staleTime: Infinity,
+    staleTime: 60_000,
     gcTime: 0,
     refetchOnWindowFocus: false,
-    retry: 1,
+    retry: 3,
   });
   const manual = cloud && ["waiting_for_login", "waiting_for_approval", "paused"].includes(status ?? "") && !pending;
+  const refreshPreview = preview.refetch;
+
+  useEffect(() => {
+    if (!taskId || !active || !previewDisconnected || reconnectedTask.current === taskId) return;
+    reconnectedTask.current = taskId;
+    let current = true;
+    void refreshPreview().then(result => {
+      if (current && result.isSuccess) setPreviewDisconnected(false);
+    });
+    return () => { current = false; };
+  }, [taskId, active, previewDisconnected, refreshPreview]);
 
   useEffect(() => {
     function disconnected(event: MessageEvent) {
@@ -295,7 +279,6 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
         <Button variant="primary" onClick={() => void control("approve")} disabled={pending}>I confirmed on the provider site</Button>
       </section>}
       {error && <p role="alert" className="field-error">{error}</p>}
-      {cloud && <AccountDiscovered task={task} item={item} />}
       {!cloud && !connected && <label className="field">Extension ID<input value={id} onChange={event => setId(event.target.value.trim())} /></label>}
       <h2 className="timeline-title"><Activity size={17} /> Agent activity</h2>
       <ol className="agent-events" aria-live="polite">{[...task.events].reverse().map((event, index) =>
@@ -316,11 +299,11 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
       </footer>
       </section>
       {cloud && <section className="panel in-app-browser" aria-label="Live browser">
-        <header className="in-app-browser-heading"><h2>Live browser</h2><span className="muted">{manual ? "You have control" : "Agent view"}</span></header>
+        <header className="in-app-browser-heading"><h2>Live browser</h2>{manual && preview.data && <a className="text-link" href={preview.data.url} target="_blank" rel="noopener noreferrer">Open in new tab</a>}<span className="muted">{manual ? "You have control" : "Agent view"}</span></header>
         {preview.data && !previewDisconnected ? <iframe ref={frame} title={item.provider + " live browser"} src={preview.data.url}
-          sandbox="allow-same-origin allow-scripts" referrerPolicy="no-referrer"
+          sandbox="allow-same-origin allow-scripts allow-forms allow-pointer-lock" referrerPolicy="strict-origin"
           inert={!manual} tabIndex={manual ? 0 : -1} /> : <div className="in-app-browser-empty">
-          {preview.isError || previewDisconnected ? <><p>The browser view could not be loaded.</p>
+          {preview.isError || previewDisconnected ? <><p role="status">{preview.error?.message || "The browser preview disconnected. Reconnect to this session."}</p>
             <Button disabled={preview.isFetching} onClick={() => void preview.refetch().then(result => {
               if (result.isSuccess) setPreviewDisconnected(false);
             })}>Retry preview</Button></> : <p role="status">Opening the provider’s website…</p>}
@@ -328,7 +311,6 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
       </section>}
     </div> : <>
       {task?.status === "completed" && <div className="completion" role="status"><CircleCheck size={22} /><div><strong>Provider confirmation verified</strong><p>{message}</p></div></div>}
-      {task?.discovery && <AccountDiscovered task={task} item={item} />}
       {task?.status === "failed" && <div className="panel approval-card">
         <p role="status">Cancellation could not be verified. Check your provider before starting another task.</p>
         {task.browserMode !== "cloud" && <Button onClick={() => void taskMessage(id, task, "close").catch(cause => setError(cause.message))}>Close provider tab</Button>}
