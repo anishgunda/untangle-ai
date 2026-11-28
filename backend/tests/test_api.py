@@ -763,3 +763,51 @@ async def test_paired_route_lookup_and_fallback(api, monkeypatch):
     finally:
         async with sessions().begin() as db:
             await db.execute(delete(ProviderCancellationRoute).where(ProviderCancellationRoute.c.provider_domain == host))
+
+@pytest.mark.asyncio
+async def test_budget_planner_returns_distinct_read_only_alternatives(api, monkeypatch):
+    from untangle import budget
+    from untangle.models import LiveBrowserRun
+
+    client, prefix, _, _ = api
+    headers = auth(prefix + "_planner") | {"Origin": ORIGIN}
+    other = auth(prefix + "_other") | {"Origin": ORIGIN}
+    created = []
+    for name, amount, cycle in [("ChatGPT", 20, "monthly"), ("Claude", 15, "monthly"),
+                                ("Streaming", 60, "yearly"), ("Spotify", 10, "monthly")]:
+        created.append(result(await client.post(API + "/subscriptions", headers=headers,
+            json=PRICE | {"provider": name, "amount": amount, "cycle": cycle}), 201)["id"])
+    gpt, claude, streaming, spotify = created
+    body = {"currency": "GBP", "targetMinor": 3000, "preferences": "Keep Spotify"}
+    endpoint = API + "/budget"
+    result(await client.put(endpoint, headers=headers, json=body), 200)
+    assert result(await client.get(endpoint, headers=headers), 200) == body
+    assert result(await client.get(endpoint, headers=other), 200) is None
+
+    async def h(method, path, payload=None, **_kwargs):
+        if method == "POST":
+            context = json.loads(payload["messages"])
+            assert context["annualGapMinor"] == 24000
+            assert spotify not in {item["id"] for item in context["subscriptions"]}
+            assert payload["agent"]["environments"] == [] and "tools" not in payload["agent"]
+            return {"id": str(uuid4())}
+        if path.endswith("/status"):
+            return {"status": "completed"}
+        return {"latest_answer": json.dumps([
+            {"subscriptionIds": [gpt], "reason": "Keep Claude for overlapping tasks."},
+            {"subscriptionIds": [gpt, gpt], "reason": "Duplicate option."},
+            {"subscriptionIds": [claude, streaming], "reason": "Keep ChatGPT and remove two other costs."},
+            {"subscriptionIds": [spotify], "reason": "Protected service."},
+            {"subscriptionIds": [str(uuid4())], "reason": "Unknown subscription."},
+            {"subscriptionIds": [claude], "reason": "Partial savings."},
+            {"subscriptionIds": [streaming], "reason": "Fourth option."},
+        ])}
+
+    monkeypatch.setattr(budget, "h_request", h)
+    options = result(await client.post(endpoint + "/suggestions", headers=headers, json=body), 200)
+    assert [[item["id"] for item in option["subscriptions"]] for option in options] == [[gpt], [claude, streaming], [claude]]
+    assert [option["annualSavingsMinor"] for option in options] == [24000, 24000, 18000]
+    assert [option["annualProjectedMinor"] for option in options] == [36000, 36000, 42000]
+    async with sessions().begin() as db:
+        assert not await db.scalar(select(LiveBrowserRun.c.taskId).where(
+            LiveBrowserRun.c.subscriptionId.in_([UUID(item) for item in created])))
