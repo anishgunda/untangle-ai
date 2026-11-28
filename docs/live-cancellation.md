@@ -1,94 +1,70 @@
-# Live cancellation
+# Extension-first billing and cancellation
 
-## In-app browser
+## Run the app in VS Code
 
-Set `BROWSERBASE_API_KEY` and `BROWSERBASE_PROJECT_ID` on the FastAPI host alongside the existing H Agents settings. Apply `alembic upgrade head` when deploying the backend. With both Browserbase settings present, new HTTPS cancellations use the in-app browser. FastAPI keeps a browser connection open for each task. A backend restart can end an active browser session. Existing cancellation tasks keep the browser mode they started with. Stop a stalled extension task before starting a new one.
+Use the repository root as the working directory. Install Node 22.12+ or 24, Python 3.12+, and Docker Desktop or PostgreSQL. Start from the repository’s existing local environment configuration. On a fresh checkout, copy `.env.example` to `.env` and fill in the database, Clerk and H settings. The frontend reads Next.js environment files. The backend reads the root `.env` or process environment variables.
 
-The live panel shows the remote browser while H Agents reads the page and navigates. Use **Take control** to pause the agent and interact with the provider. Sign in directly in the preview and select **Check and continue**. FastAPI checks the current tab in the same session. It retries the saved billing destination once if a same-provider redirect ended on a different origin. Use **Return to billing** if the tab remains outside the provider after sign-in. Make the final cancellation click yourself when prompted. Untangle records cancellation after verifying the provider’s response. Each task opens a fresh remote browser profile. [Browserbase Live View](https://docs.browserbase.com/platform/browser/observability/session-live-view) · [H custom tools](https://hub.hcompany.ai/agents-api/custom-tools)
+In a PowerShell terminal, install the dependencies, build the unpacked extension and migrate the **development database**.
 
-The **Account discovered** card displays observed plan, status, price, billing frequency, renewal date, auto-renewal and cancellation terms. Missing values appear as **Unknown**. Stored values reference their source observations, and price evidence keeps the original text alongside any normalized amount and explicit currency. These readings never overwrite the amount entered on the saved subscription. Retention terms appear as provider text for review.
-
-## Chrome extension
-
-Untangle uses the H Agents API for decisions and a Manifest V3 extension for local browser access. The backend starts an inline agent with custom tools and an empty environment list. The extension opens a task-specific provider tab in the same Chrome profile. Chrome can reuse an existing provider session, and the customer enters credentials or completes MFA directly on the provider page.
-
-The left side contains Untangle’s activity and controls. Chrome displays the interactive provider site on the right when Split View is available. Older Chrome versions and windows that cannot split open the provider in an adjacent tab. Guests use the existing simulator.
-
-If a new tab prompts for sign-in, open the provider’s billing page yourself in the same Chrome window and confirm that you’re signed in. Start a new cancellation and choose **Use my already open provider tab**. Keep exactly one tab open at the billing URL. Adjacent tabs can use Split View. Untangle leaves the original tab open when the task ends.
-
-## Configure the H backend
-
-Set these values in the repository root `.env` for local work or on the existing Render FastAPI service:
-
-| Variable | Value |
-| --- | --- |
-| `HAI_API_KEY` | An H Agents API key. Keep it server-side. |
-| `HAI_API_BASE_URL` | `https://agp.eu.hcompany.ai` or `https://agp.hcompany.ai` for a US account. |
-| `HAI_MODEL` | Optional model ID enabled on the account. Leave blank to use the API default. |
-| `LIVE_BROWSER_LOCAL_FIXTURE` | Set to `true` for the local HTTP fixture only. Live websites use HTTPS. |
-
-From the `backend` directory with the Python environment active, run:
-
-```sh
-python -m alembic upgrade head
-python -m untangle.h_agents
+```powershell
+docker compose up -d postgres
+npm ci
+python -m venv .venv
+.\.venv\Scripts\python -m pip install -r backend/requirements-dev.txt
+npm run extension:build
+Push-Location backend
+..\.venv\Scripts\python -m alembic upgrade head
+..\.venv\Scripts\python -m untangle
 ```
 
-The H check requests `GET /api/v2/agents` and prints a status without printing the key or account data. After deployment, `/api/v1/health` reports the result of that same check at startup. The first live session creation exercises the selected model and custom tools under your account. [H custom tools](https://hub.hcompany.ai/agents-api/custom-tools) · [H session creation](https://hub.hcompany.ai/agents-api/sessions/create)
+In another terminal at the root, run `npm run dev`. Visit [the dashboard](http://localhost:3000/dashboard) and sign in. In development, enable Developer mode in Chrome at `chrome://extensions` and load `extension/dist` once. The unpacked build has a stable public ID. A customer with the deployed extension can start directly from the dashboard.
 
-## Build and connect the extension
+## Configuration
 
-1. From the root, run `npm ci` and `npm run extension:build`. The loadable package is in `extension/dist`.
-2. In Chrome, open `chrome://extensions`, enable Developer mode, and select **Load unpacked**. Select `extension/dist` and copy its extension ID. Use Chrome 155+ for native Split View. [Tabs API](https://developer.chrome.com/docs/extensions/reference/api/tabs)
-3. Sign in to Untangle and open an eligible subscription. Select **Cancel with Untangle**. Paste the extension ID if Untangle asks for it. You can preconfigure the public ID with `NEXT_PUBLIC_UNTANGLE_EXTENSION_ID` at the Next.js build. An unpacked ID may differ across machines.
-4. Approve the provider origin in the extension’s permission window the first time, then choose **Start cancellation** again.
-
-The packaged extension recognizes the existing Vercel origin and local development on port 3000. To add a custom app origin, set `UNTANGLE_APP_ORIGINS` to a comma-separated list of exact origins before building the extension. Allow the same app origin in the backend’s `APP_ORIGINS` and Clerk configuration. Chrome requests permission for each chosen provider website. Browser commands stay scoped to the task tab and its starting origin.
-
-## Demonstrate the full flow
-
-1. Set `LIVE_BROWSER_LOCAL_FIXTURE=true` locally, then start Next.js and FastAPI using the [local setup](../README.md#local-setup).
-2. From the repo root run `python -m http.server 4173 --bind 127.0.0.1 --directory extension/fixture`. This fixture has no account or paid subscription.
-3. In an authenticated workspace, add a subscription with website `http://127.0.0.1:4173/`. Start live cancellation. Watch H request a page observation, navigate to **Manage membership**, and ask you to review the terms.
-4. Click **Confirm cancellation** in the provider tab. In Untangle select **I confirmed on the provider site**. The fixture receipt should verify, the provider tab should close, and the subscription and savings forecast should refresh.
-5. To test sign-in handoff, create a separate fixture subscription at `http://127.0.0.1:4173/sign-in.html`. Enter a dummy value in the fixture’s password field and select **I’m ready** in Untangle after the fixture opens the membership page.
-
-For a real provider test, use the provider’s HTTPS billing or membership-management URL. When Grammarly’s homepage is saved, Untangle opens its subscription settings. If a site sends you to a different domain for billing, save that billing URL and start a new task. Untangle checks for explicit cancellation confirmations and leaves unfamiliar outcomes unverified.
-
-## Deploy with the existing services
-
-1. Deploy the updated FastAPI code to Render with the H and Browserbase settings. The existing start command runs the additive Alembic migration before serving requests.
-2. Keep Vercel’s `FASTAPI_URL` pointed at the Render service and redeploy Next.js.
-3. Run the Chromium fixtures locally, then use an authenticated task to verify the hosted browser preview and provider handoff. For extension-mode testing, follow [Build and connect the extension](#build-and-connect-the-extension).
-
-## Browser tool boundaries
-
-The in-app browser sends bounded visible text, labels, field evidence and short-lived control IDs to FastAPI. FastAPI classifies controls and checks their observation age, page identity and current DOM details before using them. H receives selected, redacted observations for inference. Cookies, typed credentials, hidden fields, raw HTML, full page URLs and browser history stay out of tool results. The browser can check whether a recognized sign-in redirect followed the provider in the task tab. The agent pauses during sign-in and observes the provider again when the customer resumes.
-
-| Tool | Browser behavior |
+| Component | Settings |
 | --- | --- |
-| `observe_page` | Reads the current provider page and classifies bounded, visible evidence and controls. Captures dynamic page changes on the next observation. |
-| `click_element` | Follows an eligible same-origin information link, opens supported menus and dropdowns, changes a semantically marked tab or dismisses a native informational dialog. FastAPI and Chromium check the control before acting, then refresh the observation. |
-| `highlight_element` | Highlights a visible control from the current observation for customer review. |
-| `scroll_page` | Scrolls the provider tab and reads the resulting state. |
-| `request_user_input` | Pauses the agent for sign-in, a manual step or an unclear path. **Check and continue** rechecks the browser before replying to H. |
-| `request_approval` | Asks the customer to review terms and make the final click in the browser. |
-| `verify_cancellation` | Checks the visible provider receipt after customer confirmation. Untangle distinguishes completed cancellation, scheduled cancellation and disabled renewal. |
+| Next.js | `FASTAPI_URL`, `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`. Set `NEXT_PUBLIC_UNTANGLE_EXTENSION_ID` to the published Chrome extension ID and `NEXT_PUBLIC_UNTANGLE_EXTENSION_INSTALL_URL` to its listing before building. |
+| Extension | `UNTANGLE_APP_ORIGINS` is a comma-separated list of exact additional application origins at extension build time. Include the stable staging origin when building for staging. Packaged store builds accept HTTPS origins. |
+| FastAPI and Clerk | `DATABASE_URL`, optional `DIRECT_DATABASE_URL` for migrations, `CLERK_ISSUER`, `CLERK_SECRET_KEY`, `APP_ORIGINS`, `CLERK_AUTHORIZED_PARTIES`. Both origin lists must include the staging frontend when running there. See the root README for demo and webhook settings. |
+| H Agents | `HAI_API_KEY`; optional `HAI_API_BASE_URL` and `HAI_MODEL`. The API starts a server-side agent, supplies observations and receives tool requests. |
+| Hosted fallback | Optional `BROWSERBASE_API_KEY` and `BROWSERBASE_PROJECT_ID`. The user selects **Continue without installing** when the hosted browser is available. Existing tasks retain their browser mode. |
+| Local fixture | `LIVE_BROWSER_LOCAL_FIXTURE=true` on the local backend allows the controlled provider at `http://127.0.0.1:4173`. Leave this off in hosted environments. |
+| AWS receipts | Install `python -m pip install -r backend/requirements-receipts.txt`. Set `TEXTRACT_REGION` and grant the backend AWS identity `textract:AnalyzeExpense`. Boto3 supports an IAM role or `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and an optional `AWS_SESSION_TOKEN`. |
+| Cognee | Optional `COGNEE_API_KEY` and `COGNEE_DATASET` (default `public-billing-routes`). Add [the public source notes](public-billing-routes.txt) to that dataset in Cognee and run its cognify operation. Queries contain catalog service and biller names only. |
 
-Forms, ambiguous controls, account changes, retention acceptance and the final cancellation click require manual interaction. Repeated page fingerprints and repeated action attempts stop navigation and surface a reason in the workspace. The extension continues to use its existing, more restrictive browser tools. The savings metric remains an annual forecast based on the recorded subscription cost.
+## Customer flow
 
-## Test the in-app browser
+From a tracked subscription choose **Cancel with Untangle**, or use **Cancel a subscription** on the dashboard. Choose the actual biller. If the service is unknown, provide the official billing URL. A candidate can exist without a known price or renewal date. Approve Chrome’s site permission when prompted. H reads bounded billing evidence from the task tab. Login and MFA stay in the provider page. Local readiness probes return one boolean. Local confirmation starts verification automatically when recognizable receipt wording appears.
 
-From `backend`, run the following with the `CHROMIUM_TEST_EXECUTABLE` environment variable pointing to Chrome for Testing or Chromium.
+For a budget, choose **Lower my monthly spend**, enter the target, and describe services or features to keep. Check the protected services before inspecting. Each account has its own progress row. Proposals use annualized minor units within one currency and display monthly equivalents. A temporary offer’s recurring projection uses its post-offer rate. Missing prices, other currencies and a remaining target gap are shown separately. The customer can deselect changes. **Review selected changes** checks the latest price and terms before advancing through provider tabs one at a time. A provider receipt supports the confirmed forecast.
 
-```sh
-python -m pytest tests/test_provider_chromium.py tests/test_browser_observation.py -q
+A Google Play purchase belongs in the purchasing Google account’s subscriptions portal, including when the service itself has another management page. **Find a billing partner with Cognee** retrieves a candidate portal and asks the customer to confirm the biller on their receipt. Untangle checks a returned destination against the known public portal and checks the service identity on the account page. Direct verified management routes use PostgreSQL. [Google Play subscription management](https://support.google.com/googleplay/answer/7018481)
+
+Receipt import accepts one PNG, JPEG or single-page PDF of up to 4 MiB. AWS processes the uploaded bytes. The customer can correct the extracted merchant, price, currency and line items. Untangle keeps the corrected candidate details. The provider page establishes the current account state. [Textract AnalyzeExpense](https://docs.aws.amazon.com/textract/latest/APIReference/API_AnalyzeExpense.html)
+
+## 90-second presentation outline
+
+Start the local fixture in a third terminal with `.\.venv\Scripts\python extension/fixture/server.py`. Use a fresh demo Chrome profile with the extension installed. The fixture starts signed in with its provider tabs closed. Use the signed-in Untangle dashboard for this demonstration. **Try Interactive Demo** opens the separate guest simulation.
+
+| Presentation time | What to show |
+| --- | --- |
+| 0–20 s | Choose **Lower my monthly spend**, set GBP 60, type “Keep my music and cloud backups”, then choose **Use four controlled fixture accounts** and **Check my options**. |
+| 20–45 s | Show the task-owned provider tab. The fixture publishes current prices and plan terms. H can navigate the video retention screen and discover the Basic design tier and lost team sharing. |
+| 45–65 s | Review the monthly projection when discovery finishes. Toggle a change to show how the total and target gap respond. |
+| 65–90 s | Choose **Review selected changes**. Make each final click in its provider tab. Show the resulting receipts and confirmed forecast as they arrive. |
+
+These are presentation cues. Live H and provider response times determine actual elapsed time. To replay, clear site data for the loopback fixture in the disposable demo profile. This affects that profile’s fixture accounts only.
+
+## Verification commands for later
+
+```powershell
+npm run typecheck
+npm run lint
+npm test
+npm run extension:build
+npm run extension:test
+.\.venv\Scripts\python -m pytest backend/tests
+npm run test:e2e
 ```
 
-The Chromium fixtures exercise three layouts through the same FastAPI browser policy and Chrome DevTools commands. They cover a direct billing page with labeled amounts, a manual sign-in handoff followed by an account menu and billing link, and an informational dialog followed by a billing tab with a retention offer. The fixture also checks that hidden values stay out of observations and that the agent cannot accept the offer or click final cancellation.
-
-The PostgreSQL-backed API suite uses simulated H and Browserbase services to check account ownership, login handoff, persisted discovery, approval and receipt verification. To exercise the hosted bridge, configure both sets of credentials and use an HTTPS provider page or an HTTPS-hosted copy of the harmless fixtures. Create each subscription in an authenticated workspace and follow the same Cancel with Untangle flow. The local fixtures and API suite require no hosted credentials.
-
-## Test the extension
-
-With ports 3000 and 4173 free, install Chrome for Testing with `npx playwright install chromium --no-shell`, then run `npm run extension:build` and `npm run extension:test`. The smoke test uses an isolated profile, the harmless fixture, and a test-only loopback permission. It exercises the extension without a Clerk account or an H API key. The authenticated backend test uses a simulated H transport to exercise ownership, tool-result handling, confirmation and savings updates.
+Use a separate, migrated PostgreSQL database for `TEST_DATABASE_URL`. Set `CHROMIUM_TEST_EXECUTABLE` for the Python Chromium checks or a custom Chrome for Testing executable. The extension smoke test uses ports 3000 and 4173 in its own browser profile. Stop the development servers on those ports before running it.

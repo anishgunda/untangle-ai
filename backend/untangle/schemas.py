@@ -186,7 +186,7 @@ class ApprovalOut(BaseModel):
 
 class TaskOut(BaseModel):
     id: UUID
-    subscriptionId: UUID
+    subscriptionId: UUID | None
     scenario: Scenario
     status: TaskStatus
     stage: Stage

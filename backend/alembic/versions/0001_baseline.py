@@ -21,7 +21,7 @@ def execute_ddl(filename: str) -> None:
 
 def upgrade() -> None:
     inspector = inspect(op.get_bind())
-    tables = [table for table in metadata.tables.values() if table.name not in {"LiveBrowserRun", "ProviderCancellationRoute"}]
+    tables = [table for table in metadata.tables.values() if table.name not in {"LiveBrowserRun", "ProviderCancellationRoute", "BrowserCandidate"}]
     expected = {table.name: {column.name for column in table.columns} for table in tables}
     existing = set(inspector.get_table_names(schema=SCHEMA))
     if not existing.intersection(expected):

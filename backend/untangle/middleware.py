@@ -28,6 +28,10 @@ class RequestGuards:
             if not webhook:
                 same_origin(request)
             limit = 65536 if webhook else 16384
+            if scope["path"] == "/api/v1/live-cancellations/receipt":
+                limit = 4 * 1024 * 1024
+            elif scope["path"].startswith("/api/v1/live-cancellations/"):
+                limit = 65536
             declared = request.headers.get("content-length")
             if declared and (not declared.isdecimal() or int(declared) > limit):
                 raise ApiError(413, "body_too_large", "Request body is too large.")

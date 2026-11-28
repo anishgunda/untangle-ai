@@ -73,6 +73,19 @@ def classify(control: ControlEvidence) -> ActionClass:
 
 
 FIELDS = {
+    "service_name": r"service name",
+    "offer_name": r"offer name",
+    "offer_price": r"offer price",
+    "offer_duration": r"offer duration",
+    "offer_terms": r"offer terms",
+    "offer_commitment": r"offer commitment",
+    "regular_price_after_offer": r"regular price after offer",
+    "lower_tier": r"lower tier",
+    "lower_price": r"lower price",
+    "feature_loss": r"feature loss",
+    "effective_date": r"effective date",
+    "commitment": r"commitment",
+    "account_alias": r"account alias",
     "plan_name": r"(?:current |subscription )?plan(?: name)?|membership plan",
     "subscription_status": r"(?:subscription |membership |plan )?status",
     "price": r"(?:recurring |regular |standard |subscription |plan )?price|billing amount|amount per (?:month|year)",
@@ -93,6 +106,8 @@ def discover(facts, observation_id, *, origin, offers):
             if key in observed or not re.fullmatch(pattern, fact.label.strip().rstrip(":"), re.I):
                 continue
             raw = fact.value
+            if key == "account_alias" and not re.fullmatch(r"[•*]{2,}[- ]?[a-z0-9]{1,4}", raw, re.I):
+                continue
             if key == "price" and re.search(r"\b(?:offer|promo|discount|introductory|trial)\b", raw, re.I):
                 continue
             field = {"raw": raw, "display": raw, "source_observation": observation_id, "evidence_status": "observed"}

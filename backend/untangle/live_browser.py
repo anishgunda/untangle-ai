@@ -2,6 +2,7 @@
 import asyncio
 import re
 from datetime import UTC, datetime, timedelta
+from importlib.util import find_spec
 from secrets import compare_digest, token_hex
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -9,17 +10,19 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import Field
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy import insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .billing_options import proposal
 from .agent import APPROVAL_TYPE, TERMINAL, AgentContext, active_task, approval_scope, owned_task, task_scope, task_view
 from .cloud_browser import create_browser, operate_browser, preview_url, provider_origin, release_browser
-from .browser_observation import ControlEvidence, FieldEvidence, Page, SAFE_ACTIONS, classify, discover, fingerprint, fresh
+from .browser_observation import FIELDS, ControlEvidence, FieldEvidence, Page, SAFE_ACTIONS, classify, discover, fingerprint, fresh
 from .config import settings
 from .db import session
 from .errors import ApiError, missing
 from .h_agents import h_request, start_h_session
-from .models import AgentApproval, AgentEvent, CancellationConfirmation, CancellationTask, LiveBrowserRun, Subscription
+from .models import ActivityEvent, BrowserCandidate, Workspace, AgentApproval, AgentEvent, CancellationConfirmation, CancellationTask, LiveBrowserRun, Subscription
 from .provider_routes import cacheable_url, get_cached_cancel_url, invalidate_cached_cancel_url, public_route, save_cached_cancel_url, scoped_url
 from .records import audit, get_subscription, plan_filter, revision
 from .schemas import Envelope, Input
@@ -28,7 +31,7 @@ from .security import Owner, iso, now, owner_for, throttle
 router = APIRouter(prefix="/api/v1/live-cancellations")
 Tx = Annotated[AsyncSession, Depends(session, scope="function")]
 MESSAGES = {
-    "observe_page": "Reading the provider page.", "click_element": "Following a membership link.",
+    "open_billing": "Returning to the original billing page.", "observe_page": "Reading the provider page.", "click_element": "Following a membership link.",
     "highlight_element": "Highlighting a control on the provider page.", "scroll_page": "Reading more of the provider page.",
     "verify_cancellation": "Checking the provider for confirmation.",
 }
@@ -81,7 +84,17 @@ def unavailable_message(website: str, destination: str | None) -> str | None:
 
 
 class Start(Input):
-    subscriptionId: UUID
+    subscriptionId: UUID | None = None
+    candidateId: UUID | None = None
+    billingUrl: str | None = Field(default=None, max_length=300)
+    browserMode: Literal["extension", "cloud"] | None = None
+    objective: Literal["inspect", "cancel", "balance"] = "cancel"
+
+
+class Candidate(Input):
+    provider: str = Field(min_length=1, max_length=80)
+    url: str = Field(min_length=1, max_length=300)
+    receiptDetails: str | None = Field(default=None, max_length=600)
 
 
 class LiveAvailability(Input):
@@ -90,6 +103,7 @@ class LiveAvailability(Input):
     message: str | None
     task: dict | None
     browserMode: Literal["extension", "cloud"]
+    cloudAvailable: bool = False
 
 
 class Grant(Input):
@@ -182,7 +196,8 @@ async def view(ctx, task, run):
                            if payload["approval"] else None)
     pending = run["pending"]
     context = run["pageContext"] or {}
-    payload.update(providerUrl=task["providerUrl"], capability=run["capability"], expiresAt=iso(run["expiresAt"]),
+    payload.update(objective=context.get("objective", "cancel"), proposal=context.get("proposal"), prepared=context.get("prepared", False), termsKey=terms_key(context.get("proposal")), candidateId=run.get("candidateId"),
+                   launchUrl=context.get("cached_route") or task["providerUrl"], providerUrl=task["providerUrl"], capability=run["capability"], expiresAt=iso(run["expiresAt"]),
                    outcome=run["outcome"], command=None, browserMode=run["browserMode"],
                    browserReady=bool(run["browserTargetId"]) and task["status"] not in TERMINAL,
                    discovery=run["discovery"], phase=context.get("phase"), blockedReason=context.get("blockedReason"),
@@ -208,9 +223,18 @@ async def finish(ctx, task, run, status, message, outcome):
             # The provider's bounded session timeout still applies if release is unavailable.
             pass
     await save_run(ctx, run, pending=None, outcome=outcome)
-    item = await get_subscription(ctx.db, ctx.owner, task["subscriptionId"])
+    item = await get_subscription(ctx.db, ctx.owner, task["subscriptionId"]) if task["subscriptionId"] else None
     activity = {"completed": "completed", "failed": "failed", "cancelled": "exited"}[status]
-    await audit(ctx.db, item, activity, message, simulated=False)
+    context = run["pageContext"] or {}
+    option = context.get("proposal")
+    if status == "completed" and option and outcome in ("scheduled", "immediate", "renewal_disabled", "downgrade_scheduled", "offer_accepted"):
+        before, after = option["current"], option["next"]
+        annual = before["annualMinor"] - (after["annualMinor"] if after else 0)
+        await ctx.db.execute(insert(ActivityEvent).values(workspaceId=ctx.owner.id, subscriptionId=task["subscriptionId"],
+            eventType="completed", title=context.get("target_service") or "Subscription", description=message,
+            metadata={"simulated": False, "currency": before["currency"], "annualMinor": max(0, annual)}, createdAt=now()))
+    elif item and outcome not in ("downgrade_scheduled", "offer_accepted", "already_inactive"):
+        await audit(ctx.db, item, activity, message, simulated=False)
     return await change(ctx, task, status, message)
 
 
@@ -238,11 +262,38 @@ async def current(db: Tx, owner: Viewer, subscription_id: UUID):
     ctx = AgentContext(db, owner)
     task = (await view(ctx, *(await run_for(ctx, task_id))))["data"] if task_id else None
     return {"data": {"available": message is None, "providerUrl": destination, "message": message, "task": task,
-                     "browserMode": browser_mode(destination)}}
+                     "cloudAvailable": browser_mode(destination) == "cloud", "browserMode": browser_mode(destination)}}
 
 
 def browser_mode(destination):
     return "cloud" if settings().cloud_browser_ready and destination and destination.startswith("https://") else "extension"
+
+
+@router.post("/candidates")
+async def candidate(db: Tx, owner: Viewer, body: Candidate):
+    url = provider_destination(body.url)
+    if not url:
+        raise ApiError(422, "billing_url", "Enter the official billing URL without tokens or query parameters.")
+    await throttle(f"browser-candidate:{owner.id}", 40, 60)
+    name = body.provider.strip()
+    stmt = pg_insert(BrowserCandidate).values(workspaceId=owner.id, provider=name, url=url, receiptDetails=body.receiptDetails)
+    changes = {"receiptDetails": body.receiptDetails} if body.receiptDetails else {"provider": name}
+    row = (await db.execute(stmt.on_conflict_do_update(index_elements=["workspaceId", "provider", "url"],
+                            set_=changes).returning(BrowserCandidate))).mappings().one()
+    return {"data": {"id": row["id"], "provider": name, "url": url}}
+
+
+@router.get("/work")
+async def current_work(db: Tx, owner: Viewer):
+    ctx = AgentContext(db, owner)
+    runs = (await db.execute(select(LiveBrowserRun.c.taskId).join(CancellationTask, CancellationTask.c.id == LiveBrowserRun.c.taskId)
+            .outerjoin(Subscription, Subscription.c.id == CancellationTask.c.subscriptionId)
+            .where(LiveBrowserRun.c.workspaceId == owner.id, Subscription.c.deletedAt.is_(None)).order_by(CancellationTask.c.createdAt.desc()).limit(40))).scalars()
+    candidates = (await db.execute(select(BrowserCandidate).where(BrowserCandidate.c.workspaceId == owner.id))).mappings()
+    return {"data": {"tasks": [(await view(ctx, *(await run_for(ctx, key))))["data"] for key in runs],
+                     "candidates": [{"id": c["id"], "provider": c["provider"], "url": c["url"], "receiptDetails": c["receiptDetails"]} for c in candidates],
+                     "cloud": settings().cloud_browser_ready, "fixture": settings().live_browser_local_fixture,
+                     "receipt": bool(settings().textract_region and find_spec("boto3")), "h": bool(settings().hai_api_key)}}
 
 
 @router.post("")
@@ -250,31 +301,52 @@ async def start(db: Tx, owner: Viewer, body: Start):
     await throttle(f"live-start:{owner.id}", 10, 60)
     ctx = AgentContext(db, owner)
     # Serialize task creation against another live start for this subscription.
-    await db.execute(select(Subscription.c.id).where(*plan_filter(owner), Subscription.c.id == body.subscriptionId).with_for_update())
-    item = await get_subscription(db, owner, body.subscriptionId)
-    url = item["websiteUrl"] or ""
+    await db.execute(select(Workspace.c.id).where(Workspace.c.id == owner.id).with_for_update())
+    if bool(body.subscriptionId) == bool(body.candidateId):
+        raise ApiError(422, "target", "Choose one provider account.")
+    item = None
+    target_service = ""
+    if body.subscriptionId:
+        item = await get_subscription(db, owner, body.subscriptionId)
+        url = body.billingUrl or item["websiteUrl"] or ""
+        target_service = item["providerName"]
+    else:
+        row = (await db.execute(select(BrowserCandidate.c.url, BrowserCandidate.c.provider).where(BrowserCandidate.c.id == body.candidateId,
+                              BrowserCandidate.c.workspaceId == owner.id))).one_or_none()
+        if not row:
+            raise missing("Provider")
+        url, target_service = row
     destination = provider_destination(url)
     if message := unavailable_message(url, destination):
         raise ApiError(409, "provider_unavailable", message)
-    if item["status"] != "active" or not item["autoRenew"]:
+    if item and (item["status"] != "active" or not item["autoRenew"]):
         raise ApiError(409, "already_cancelled", "This subscription is cancelled or already has renewal disabled.")
-    existing = await active_task(ctx, item["id"])
+    existing = await active_task(ctx, item["id"]) if item else await db.scalar(select(LiveBrowserRun.c.taskId)
+        .join(CancellationTask, CancellationTask.c.id == LiveBrowserRun.c.taskId)
+        .where(LiveBrowserRun.c.workspaceId == owner.id, LiveBrowserRun.c.candidateId == body.candidateId,
+               CancellationTask.c.status.not_in(TERMINAL)))
     if existing:
-        return await view(ctx, *(await run_for(ctx, existing)))
+        task, run = await run_for(ctx, existing)
+        if body.browserMode and (run["pageContext"] or {}).get("objective", "cancel") != body.objective:
+            raise ApiError(409, "active_task", "Resume the existing task for this account before starting another action.")
+        return await view(ctx, task, run)
     at = now()
-    mode = browser_mode(destination)
+    mode = body.browserMode or browser_mode(destination)
+    if mode == "cloud" and browser_mode(destination) != "cloud":
+        raise ApiError(409, "cloud_unavailable", "The hosted browser is unavailable for this provider.")
     domain = urlsplit(destination).hostname
-    cached = await get_cached_cancel_url(db, domain) if mode == "cloud" and scoped_url(destination, destination) else None
+    cached = await get_cached_cancel_url(db, domain) if scoped_url(destination, destination) else None
     task = (await db.execute(insert(CancellationTask).values(
-        workspaceId=owner.id, subscriptionId=item["id"], providerUrl=destination, mode="live", status="starting",
+        workspaceId=owner.id, subscriptionId=body.subscriptionId, providerUrl=destination, mode="live", status="starting",
         scenario="standard", stage="account", startedAt=at, updatedAt=at,
     ).returning(CancellationTask))).mappings().one()
     run = (await db.execute(insert(LiveBrowserRun).values(
-        taskId=task["id"], workspaceId=owner.id, subscriptionId=item["id"], capability=token_hex(32),
+        taskId=task["id"], workspaceId=owner.id, subscriptionId=body.subscriptionId, candidateId=body.candidateId, capability=token_hex(32),
         expiresAt=at + timedelta(minutes=15), browserMode=mode,
-        pageContext={"route_status": "checking", "cached_route": cached} if cached else None,
+        pageContext={"source_website": (item["websiteUrl"] or "") if item else None, "target_service": target_service, "objective": body.objective, "protocol": 3 if body.browserMode else 2, "route_status": "checking" if cached else "miss", "cached_route": cached},
     ).returning(LiveBrowserRun))).mappings().one()
-    await audit(db, item, "attempt", "Started a live cancellation")
+    if item:
+        await audit(db, item, "attempt", "Started a billing inspection" if body.objective == "inspect" else "Started a live cancellation")
     return await view(ctx, task, run)
 
 
@@ -477,9 +549,12 @@ async def execute_cloud(ctx, task, run, command, capability):
 
 @router.post("/{task_id}/poll")
 async def poll(db: Tx, owner: Viewer, task_id: UUID, body: Grant):
-    await throttle(f"live-poll:{owner.id}", 42, 60)
+    await throttle(f"live-poll:{owner.id}:{task_id}", 60, 60)
     ctx = AgentContext(db, owner)
     task, run = await run_for(ctx, task_id, lock=True)
+    if compare_digest(run["capability"], body.capability) and run["expiresAt"] <= now() and task["status"] not in TERMINAL:
+        task = await finish(ctx, task, run, "failed", "Task expired without a verified provider receipt.", "unverified")
+        return await view(ctx, task, run)
     authorize(run, body.capability)
     if task["status"] not in ("starting", "running", "verifying"):
         return await view(ctx, task, run)
@@ -517,7 +592,7 @@ async def poll(db: Tx, owner: Viewer, task_id: UUID, body: Grant):
     if run["pending"]:
         return await view(ctx, task, run)
     if not run["sessionId"]:
-        await save_run(ctx, run, sessionId=await start_h_session(task_id))
+        await save_run(ctx, run, sessionId=await start_h_session(task_id, "inspect") if (run["pageContext"] or {}).get("objective") in ("inspect", "balance") else await start_h_session(task_id))
         task = await change(ctx, task, "running", "Connected to H Agents.")
         return await view(ctx, task, run)
     status = await h_request("GET", f"sessions/{run['sessionId']}/status")
@@ -533,11 +608,31 @@ async def poll(db: Tx, owner: Viewer, task_id: UUID, body: Grant):
     call = calls[0]
     name = call["tool_name"]
     command = dispatch(call)
+    if name == "report_observed_option":
+        args = call.get("args") or {}
+        context = run["pageContext"] or {}
+        fields = (run["discovery"] or {}).get("fields", {}).copy()
+        reported = []
+        entries = args.get("fields") if isinstance(args, dict) else []
+        for entry in entries[:12] if isinstance(entries, list) else []:
+            if not isinstance(entry, dict):
+                continue
+            key, quote = entry.get("field"), entry.get("quote")
+            if not isinstance(key, str) or key not in FIELDS or not isinstance(quote, str) or quote not in context.get("quotes", []):
+                continue
+            raw = quote.split(": ", 1)[-1].strip()
+            if key == "account_alias" or "[redacted]" in raw:
+                continue
+            fields[key] = {"raw": raw, "display": raw, "quote": quote, "source_observation": context["observation_id"], "evidence_status": "observed"}
+            reported.append(key)
+        await save_run(ctx, run, discovery=(run["discovery"] or {}) | {"fields": fields})
+        await answer(ctx, run, call, {"recorded": reported})
+        return await view(ctx, task, run)
     if name in ("request_user_input", "request_approval") and task["status"] != "verifying":
         args = call.get("args")
         args = args if isinstance(args, dict) else {}
         message = clean(str(args.get("message", ""))) or "Review the provider page."
-        if run["browserMode"] == "cloud":
+        if run["browserMode"] == "cloud" or (run["pageContext"] or {}).get("protocol") == 3:
             context = run["pageContext"] or {}
             element = args.get("element")
             controls = [ControlEvidence.model_validate(entry) for entry in context.get("controls", [])] if fresh(context) else []
@@ -554,7 +649,7 @@ async def poll(db: Tx, owner: Viewer, task_id: UUID, body: Grant):
                 if not selected or classify(selected) not in approval_classes:
                     await answer(ctx, run, call, {"state": "blocked", "reason": "approval_requires_consequential_control"})
                     return await view(ctx, task, run)
-            if selected and (element is not None or name == "request_approval"):
+            if run["browserMode"] == "cloud" and selected and (element is not None or name == "request_approval"):
                 highlight, _ = browser_command(run, {"id": call["id"], "tool": "highlight_element", "element": selected.id})
                 result = await operate_browser(run["browserSessionId"], task["providerUrl"], highlight, run["browserTargetId"])
                 if result.get("state") == "auth":
@@ -564,8 +659,27 @@ async def poll(db: Tx, owner: Viewer, task_id: UUID, body: Grant):
                 if name == "request_approval" and result.get("state") != "ok":
                     await answer(ctx, run, call, {"state": "stale", "reason": "approval_requires_current_control"})
                     return await view(ctx, task, run)
+        if name == "request_approval" and (run["pageContext"] or {}).get("objective") == "cancel":
+            await db.execute(select(Workspace.c.id).where(Workspace.c.id == owner.id).with_for_update())
+            if await billing_busy(ctx, task):
+                return await view(ctx, task, run)
         await save_run(ctx, run, pending={"call": call})
         if name == "request_approval":
+            context = run["pageContext"] or {}
+            if context.get("objective") == "balance" or (context.get("objective") == "cancel" and context.get("protocol") == 3 and
+                    not any(c["action_class"] == "FINAL_CANCELLATION" for c in context.get("controls", []))):
+                await answer(ctx, run, call, {"state": "blocked", "reason": "Find the requested cancellation or read-only billing details."})
+                return await view(ctx, task, run)
+            if urlsplit(task["providerUrl"]).hostname == "play.google.com":
+                observed_name = (run["discovery"] or {}).get("fields", {}).get("service_name", {}).get("raw", "")
+                if observed_name.casefold() != context.get("target_service", "").casefold() or not observed_name:
+                    await answer(ctx, run, call, {"state": "blocked", "reason": "Select the customer's specific subscription at this reseller and observe its service name."})
+                    return await view(ctx, task, run)
+            option = proposal(run["discovery"], context.get("controls", []))
+            if context.get("objective") == "inspect" and not option:
+                await answer(ctx, run, call, {"state": "blocked", "reason": "Read complete price, interval, features and conditions before proposing a change."})
+                return await view(ctx, task, run)
+            await save_run(ctx, run, pageContext=context | {"proposal": option, "prepared": context.get("objective") == "cancel"})
             await db.execute(insert(AgentApproval).values(taskId=task_id, workspaceId=owner.id, actionType=APPROVAL_TYPE,
                                                           proposedAction=message))
             task = await change(ctx, task, "waiting_for_approval", "Review the terms before confirming on the provider website.")
@@ -578,14 +692,24 @@ async def poll(db: Tx, owner: Viewer, task_id: UUID, body: Grant):
                 reason = "MANUAL_ONLY_STEP"
             task = await mark_waiting(ctx, task, run, reason, message,
                                       "AUTHENTICATION_REQUIRED" if reason == "AUTH_REQUIRED" else None)
-    elif command and (name != "navigate_to_url" or run["browserMode"] == "cloud") and (task["status"] != "verifying" or name in {"verify_cancellation", "observe_page"}):
+    elif command and (task["status"] != "verifying" or name in {"verify_cancellation", "observe_page"}):
         if name == "navigate_to_url" and not public_route(command["url"], task["providerUrl"]):
             # Answer immediately. Persisting the pending call would retain an untrusted URL.
             await answer(ctx, run, call, {"state": "blocked", "reason": "unsafe_url"})
             return await view(ctx, task, run)
+        if (run["pageContext"] or {}).get("objective") == "balance" and name not in ("observe_page", "scroll_page", "navigate_to_url", "click_element"):
+            await answer(ctx, run, call, {"state": "blocked", "reason": "read_only_inspection"})
+            return await view(ctx, task, run)
+        if run["browserMode"] == "extension" and (run["pageContext"] or {}).get("protocol") == 3:
+            command, denied = browser_command(run, command, task["providerUrl"])
+            if denied:
+                await answer(ctx, run, call, {"state": denied, "next": "Read the current page and choose a permitted control."})
+                return await view(ctx, task, run)
+            if name == "navigate_to_url":
+                command = command | {"tool": "click_element"}
         await save_run(ctx, run, pending={"call": call, "dispatch": command})
         if run["browserMode"] == "extension" or (name == "observe_page" and not run["pageContext"]):
-            task = await change(ctx, task, task["status"], MESSAGES[name])
+            task = await change(ctx, task, task["status"], MESSAGES.get(name, "Opening provider billing settings."))
     else:
         await answer(ctx, run, call, {"state": "blocked"})
     return await view(ctx, task, run)
@@ -619,17 +743,36 @@ def evidence_outcome(provider_url, evidence):
     return None
 
 
+def verified_outcome(task, run, evidence):
+    option = (run["pageContext"] or {}).get("proposal") or {}
+    if option.get("kind") in ("offer", "downgrade"):
+        is_offer = option["kind"] == "offer"
+        receipt = ("Offer applied: " if is_offer else "Downgrade scheduled to ") + option["tier"]
+        return ("offer_accepted" if is_offer else "downgrade_scheduled", receipt) if any(s.strip().rstrip(".") == receipt for s in evidence) else None
+    return evidence_outcome(task["providerUrl"], evidence)
+
+
 async def verify(ctx, task, run, evidence):
-    matched = evidence_outcome(task["providerUrl"], evidence)
+    matched = verified_outcome(task, run, evidence)
     if not matched:
         return None
     outcome, phrase = matched
     at = now()
+    if outcome in ("downgrade_scheduled", "offer_accepted"):
+        await ctx.db.execute(insert(CancellationConfirmation).values(taskId=task["id"], workspaceId=ctx.owner.id,
+            subscriptionId=task["subscriptionId"], verifiedAt=at,
+            evidenceMetadata={"simulated": False, "outcome": outcome, "matched": phrase, "terms": run["pageContext"].get("proposal")}))
+        return await finish(ctx, task, run, "completed", "Provider confirmed the offer." if outcome == "offer_accepted" else "Provider confirmed the scheduled downgrade.", outcome)
     values = {"autoRenew": False, "updatedAt": at}
     if outcome == "immediate":
         values.update(status="cancelled", cancelledAt=at)
+    if not task["subscriptionId"]:
+        await ctx.db.execute(insert(CancellationConfirmation).values(taskId=task["id"], workspaceId=ctx.owner.id,
+            verifiedAt=at, evidenceMetadata={"simulated": False, "outcome": outcome, "matched": phrase}))
+        return await finish(ctx, task, run, "completed", "Verified the provider confirmation.", outcome)
     saved = await get_subscription(ctx.db, ctx.owner, task["subscriptionId"])
-    if provider_destination(saved["websiteUrl"] or "") != provider_destination(task["providerUrl"]):
+    original = (run["pageContext"] or {}).get("source_website", task["providerUrl"])
+    if provider_destination(saved["websiteUrl"] or "") != provider_destination(original or ""):
         raise ApiError(409, "subscription_changed", "The subscription website changed during this task. Review the provider directly.")
     item = (await ctx.db.execute(update(Subscription).where(*plan_filter(ctx.owner),
             Subscription.c.id == task["subscriptionId"], Subscription.c.status == "active",
@@ -648,7 +791,7 @@ async def verify(ctx, task, run, evidence):
 
 @router.post("/{task_id}/result")
 async def result(db: Tx, owner: Viewer, task_id: UUID, body: BrowserResult):
-    await throttle(f"live-result:{owner.id}", 42, 60)
+    await throttle(f"live-result:{owner.id}:{task_id}", 60, 60)
     ctx = AgentContext(db, owner)
     task, run = await run_for(ctx, task_id, lock=True)
     authorize(run, body.capability)
@@ -659,9 +802,9 @@ async def result(db: Tx, owner: Viewer, task_id: UUID, body: BrowserResult):
 
 async def apply_observation(ctx, task, run, body):
     pending = run["pending"]
-    if body.callId in run["answered"]:
+    if body.callId in run["answered"] or any(body.callId == "fallback-" + str(call)[:100] for call in run["answered"]):
         return await view(ctx, task, run)
-    if not pending or pending["call"]["id"] != body.callId or task["status"] not in ("running", "verifying"):
+    if not pending or body.callId != (pending.get("dispatch") or pending["call"])["id"] or task["status"] not in ("running", "verifying"):
         raise ApiError(409, "stale_call", "The browser action is no longer authorized.")
     if body.state == "auth":
         task = await wait_for_auth(ctx, task, run, body.reason)
@@ -669,13 +812,39 @@ async def apply_observation(ctx, task, run, body):
     if run["browserMode"] == "cloud" and body.state in ("stale", "error") and pending["call"]["tool_name"] in ("observe_page", "verify_cancellation"):
         task = await mark_waiting(ctx, task, run, "UNKNOWN_PAGE_STATE")
         return await view(ctx, task, run)
-    if run["browserMode"] == "cloud" and body.page and body.observation_id and body.state == "ok":
+    if body.page and body.page.origin != origin_for(task["providerUrl"]):
+        raise ApiError(409, "wrong_origin", "Return to the authorised provider.")
+    if body.page and body.observation_id and body.state == "ok":
+        context = run["pageContext"] or {}
+        if run["browserMode"] == "extension" and context.get("protocol") != 3:
+            context = context | {"protocol": 3}
+            await save_run(ctx, run, pageContext=context)
+        if run["browserMode"] == "extension" and context.get("route_status") == "checking":
+            cached = context.get("cached_route")
+            if body.page.public_route == cached and has_cancellation_control(body):
+                await save_run(ctx, run, pageContext=context | {"cached_route": None, "route_status": "hit"})
+            elif cached:
+                await cache_failed(ctx, task, run)
+                await save_run(ctx, run, pending=pending | {"dispatch": {"id": "fallback-" + body.callId[:100], "tool": "open_billing"}})
+                return await view(ctx, task, run)
         task = await record_observation(ctx, task, run, body, pending["call"]["tool_name"])
+        context = run["pageContext"] or {}
+        if context.get("objective") == "balance" and {"price", "billing_frequency", "currency"} <= (run["discovery"] or {}).get("fields", {}).keys():
+            await answer(ctx, run, pending["call"], {"state": "observed", "instruction": "The read-only inspection is complete."})
+            await save_run(ctx, run, outcome="inspected")
+            task = await change(ctx, task, "completed", "Read the current billing price and interval.")
+            if run["browserSessionId"]:
+                await release_browser(run["browserSessionId"])
+            return await view(ctx, task, run)
+        if task["status"] == "running" and evidence_outcome(task["providerUrl"], body.evidence):
+            await answer(ctx, run, pending["call"], {"state": "already_inactive"})
+            task = await finish(ctx, task, run, "completed", "Provider already shows renewal stopped.", "already_inactive")
+            return await view(ctx, task, run)
         if task["status"] == "waiting_for_login":
             return await view(ctx, task, run)
     confirmed = (task["status"] == "verifying" and body.state == "ok" and
                  pending["call"]["tool_name"] in ("observe_page", "verify_cancellation") and
-                 evidence_outcome(task["providerUrl"], body.evidence))
+                 verified_outcome(task, run, body.evidence))
     await answer(ctx, run, pending["call"], body.observation() | {"verified": bool(confirmed)})
     if confirmed:
         task = await verify(ctx, task, run, body.evidence)
@@ -726,6 +895,7 @@ async def record_observation(ctx, task, run, body, action=None, *, resumed=False
     await save_run(ctx, run, pageContext=context | {
         "phase": phase, "path": body.page.path, "fingerprint": digest, "repeats": repeats, "blockedReason": None,
         "at": datetime.now(UTC).isoformat(), "observation_id": body.observation_id,
+        "quotes": [clean(s) for s in body.lines],
         "controls": [entry.model_dump() for entry in body.controls],
         "history": [] if resumed else context.get("history", []), "navigation_state": body.page.navigation_state,
     }, discovery=discovery)
@@ -774,6 +944,61 @@ async def check_ready(task, run, grant):
     if require_account and not account_context(observation):
         raise ApiError(409, "sign_in_pending", "Open the signed-in subscription page in the live browser before continuing.")
     return observation
+
+
+class Review(Grant):
+    observation: BrowserResult | None = None
+    terms: str = Field(max_length=64)
+
+
+def terms_key(option):
+    import hashlib
+    import json
+    values = {k: v for k, v in (option or {}).items() if k not in ("evidence", "offers")}
+    return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+
+
+async def billing_busy(ctx, task):
+    other = (await ctx.db.execute(select(LiveBrowserRun.c.pageContext, CancellationTask.c.providerUrl)
+        .join(CancellationTask, CancellationTask.c.id == LiveBrowserRun.c.taskId)
+        .where(LiveBrowserRun.c.workspaceId == ctx.owner.id, LiveBrowserRun.c.taskId != task["id"],
+               LiveBrowserRun.c.expiresAt > now(), CancellationTask.c.status.not_in(TERMINAL)))).all()
+    return any((context or {}).get("prepared") and origin_for(url) == origin_for(task["providerUrl"]) for context, url in other)
+
+
+@router.post("/{task_id}/prepare")
+async def prepare(db: Tx, owner: Viewer, task_id: UUID, body: Review):
+    await db.execute(select(Workspace.c.id).where(Workspace.c.id == owner.id).with_for_update())
+    ctx = AgentContext(db, owner)
+    task, run = await run_for(ctx, task_id, lock=True)
+    authorize(run, body.capability)
+    if task["status"] != "waiting_for_approval":
+        raise ApiError(409, "stale_review", "Request a current provider review.")
+    if await billing_busy(ctx, task):
+        raise ApiError(409, "account_busy", "Finish the current change at this billing provider first.")
+    observation = body.observation
+    if run["browserMode"] == "cloud":
+        result = await observe_after(run["browserSessionId"], task["providerUrl"], {"tool": "observe_page"}, run["browserTargetId"])
+        observation = BrowserResult.model_validate(result | {"capability": body.capability, "callId": "review"})
+    if not observation or observation.state != "ok" or not observation.page or not observation.observation_id or observation.page.origin != origin_for(task["providerUrl"]):
+        raise ApiError(409, "review_missing", "Return to the provider review screen.")
+    context = run["pageContext"] or {}
+    # Require a fresh set of terms at review. Merging older fields can hide a changed commitment.
+    for entry in observation.controls:
+        entry.action_class = classify(entry)
+    discovery = discover(observation.facts, observation.observation_id, origin=observation.page.origin, offers=observation.offers)
+    for key, previous in (run["discovery"] or {}).get("fields", {}).items():
+        if key not in discovery["fields"] and previous.get("quote") in observation.lines:
+            discovery["fields"][key] = previous | {"source_observation": observation.observation_id}
+    option = proposal(discovery, [e.model_dump() for e in observation.controls])
+    if not option:
+        await save_run(ctx, run, pageContext=context | {"prepared": False, "proposal": None, "blockedReason":"TERMS_CHANGED"})
+        task = await change(ctx, task, "waiting_for_login", "The provider no longer shows the proposed terms. Return to billing to inspect again.", pausedFrom="running")
+        await ctx.db.execute(AgentApproval.delete().where(*approval_scope(ctx, task_id), AgentApproval.c.decision == "pending"))
+        return await view(ctx, task, run)
+    prepared = body.terms == terms_key(option)
+    await save_run(ctx, run, pageContext=context | {"proposal": option, "prepared": prepared})
+    return await view(ctx, task, run)
 
 
 @router.post("/{task_id}/control")
@@ -836,6 +1061,8 @@ async def control(db: Tx, owner: Viewer, task_id: UUID, body: Control):
                 response = {"state": "ready", "observation": observation.observation()} if observation else {"state": "ready", "observe_again": True}
                 await answer(ctx, run, pending["call"], response)
         elif action == "approve" and status == "waiting_for_approval" and pending:
+            if (run["pageContext"] or {}).get("objective") == "inspect" and not run["pageContext"].get("prepared"):
+                raise ApiError(409, "review_required", "Review the latest provider terms first.")
             approval = (await db.execute(update(AgentApproval).where(*approval_scope(ctx, task_id),
                 AgentApproval.c.id == body.approvalId, AgentApproval.c.decision == "pending")
                 .values(decision="approved", decidedAt=now()).returning(AgentApproval.c.id))).scalar_one_or_none()

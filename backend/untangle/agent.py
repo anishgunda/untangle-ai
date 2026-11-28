@@ -95,8 +95,9 @@ def task_scope(context: AgentContext, identifier: UUID):
 
 
 async def owned_task(context: AgentContext, identifier: UUID) -> Record:
-    stmt = (select(CancellationTask).join(Subscription, Subscription.c.id == CancellationTask.c.subscriptionId)
-            .where(*task_scope(context, identifier), *plan_filter(context.owner)))
+    stmt = (select(CancellationTask).outerjoin(Subscription, Subscription.c.id == CancellationTask.c.subscriptionId)
+            .where(*task_scope(context, identifier), Subscription.c.deletedAt.is_(None),
+                   (CancellationTask.c.subscriptionId.is_(None) | (Subscription.c.workspaceId == context.owner.id))))
     row = (await context.db.execute(stmt)).mappings().one_or_none()
     if row is None:
         raise missing("Task")

@@ -3,7 +3,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { clerkEnabled, intendedPath } from "@/lib/auth-config";
 import { demoCookieName } from "@/lib/demo-cookie";
 
-const protectedPage = /^\/(dashboard|subscriptions|savings|activity|settings|agent)(?:\/|$)/;
+const protectedPage = /^\/(dashboard|subscriptions|savings|activity|settings|billing-work|agent)(?:\/|$)/;
 
 async function gate(request: NextRequest, signedIn: boolean) {
   if (signedIn || !protectedPage.test(request.nextUrl.pathname)) return NextResponse.next();

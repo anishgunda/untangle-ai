@@ -38,6 +38,10 @@ export function Dashboard() {
       <div className="hero-copy"><div className="hero-date"><CalendarDays size={14} /> {format(today, "EEEE, d MMMM yyyy")}</div><h1>Good morning, {settings.name.trim().split(/\s+/)[0] || "Alex"}</h1><p>Your subscriptions, finally under control.</p></div>
       <div className="hero-action"><AddSubscription /></div>
     </header>
+    <div className="panel button-row" aria-label="Subscription actions">
+      <Link className="text-link" href={data.mode === "demo" ? "/subscriptions" : "/billing-work"}>Cancel a subscription</Link>
+      <Link className="text-link" href="/billing-work?mode=budget">Lower my monthly spend</Link>
+    </div>
     {!subscriptions.length && <div className="panel"><Empty title="Add your first subscription" description="Start with a recurring payment you know. Untangle will calculate your monthly equivalent and track its next renewal." /></div>}
     <div className="metric-grid">{cards.map(({ label, value, caption, Icon, tone }) => <section className="panel metric" key={label}><div className="metric-top"><h2>{label}</h2><span className={`soft-icon tone-${tone}`}><Icon size={18} /></span></div><strong className="metric-value">{value}</strong><p>{caption}</p></section>)}</div>
     <div className="dashboard-grid">

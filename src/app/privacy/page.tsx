@@ -9,7 +9,7 @@ export default function ExtensionPrivacy() {
     <h1>Extension privacy notice</h1>
     <section className="page-stack">
       <h2>What the extension reads</h2>
-      <p>When you agree and start a cancellation, the extension works in one provider tab. You can choose an open billing tab or let Untangle open one. The extension reads selected visible text and controls, such as membership options, cancellation terms and confirmations. It pauses when it detects a sign-in or security check.</p>
+      <p>When you agree and start a cancellation, the extension works in one provider tab. Untangle opens a new task tab in your Chrome profile. The extension reads selected visible text and controls, such as membership options, cancellation terms and confirmations. It pauses when it detects a sign-in or security check.</p>
       <p>You enter passwords and security codes directly on the provider’s website. The extension does not request access to browsing history or read authentication cookies or form-field values.</p>
     </section>
     <section className="page-stack">

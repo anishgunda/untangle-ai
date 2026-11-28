@@ -5,7 +5,7 @@ import { hostPattern, providerUrl } from "./provider.js";
 type Run = {
   tabId: number; openerId: number; app: string; origin: string; capability: string;
   expiresAt: number; split: boolean; suspended: boolean; closed?: boolean; answers: Record<string, Observation>;
-  reused?: boolean; reusedSplitId?: number;
+  billingUrl?: string; reused?: boolean; reusedSplitId?: number;
 };
 const prefix = "task:";
 const running = new Map<string, Promise<unknown>>();
@@ -20,9 +20,9 @@ function commandFrom(value: unknown): Command {
   if (!/^[\w:.-]{1,150}$/.test(text(cmd.id))) throw Error("Invalid browser action ID.");
   const id = text(cmd.id);
   const tool = cmd.tool;
-  if (tool === "observe_page" || tool === "verify_cancellation") return { id, tool };
+  if (tool === "observe_page" || tool === "open_billing" || tool === "verify_cancellation") return { id, tool };
   if ((tool === "click_element" || tool === "highlight_element") && /^[a-f0-9-]{36}:\d{1,2}$/.test(text(cmd.element))) {
-    return { id, tool, element: text(cmd.element) };
+    return { id, tool, element: text(cmd.element), control: cmd.control as Command["control"], expectedPath: text(cmd.expectedPath) };
   }
   if (tool === "scroll_page" && (cmd.direction === "up" || cmd.direction === "down")) return { id, tool, direction: cmd.direction };
   throw Error("This browser action is unavailable.");
@@ -38,29 +38,30 @@ async function close(key: string, run: Run) {
   await chrome.alarms.clear(key);
 }
 
-async function existingProviderTab(url: URL, opener: ChromeTab) {
-  const tabs = await chrome.tabs.query({ windowId: opener.windowId, url: hostPattern(url) });
-  const path = (value: string) => value.replace(/\/+$/, "");
-  const matches = tabs.filter(tab => {
-    if (tab.id === undefined || tab.id === opener.id || !tab.url || tab.incognito) return false;
-    const current = new URL(tab.url);
-    return current.origin === url.origin && path(current.pathname) === path(url.pathname);
-  });
-  if (matches.length !== 1) {
-    throw Error("Open exactly one tab at " + url.origin + url.pathname + " in this Chrome window, then retry.");
+async function readAfterMove(run: Run, destination?: string): Promise<Observation> {
+  for (const delay of [80, 120, 240, 400, 600]) {
+    await new Promise(resolve => setTimeout(resolve, delay));
+    const tab = await chrome.tabs.get(run.tabId);
+    if (!tab.url || new URL(tab.url).origin !== run.origin) return {state: "auth"};
+    if (destination && tab.url !== destination && tab.status !== "complete") continue;
+    if (tab.status === "loading") continue;
+    const [result] = await chrome.scripting.executeScript({target: {tabId: run.tabId}, func: inspectProvider,
+      args: [run.origin, {id: "after-move", tool: "observe_page"}]});
+    if (result?.result && result.result.state !== "stale") return result.result;
   }
-  return matches[0];
+  return {state:"stale"};
 }
 
 async function handle(msg: Record<string, unknown>, sender: ExternalSender, app: string) {
   const tab = sender.tab!;
   const opener = tab.id!;
-  if (msg.type === "ping") return { splitSupported: typeof chrome.tabs.createSplit === "function", dynamicProviders: true, reuseProviderTab: true };
-  const needsProvider = msg.type === "start" || msg.type === "permission";
+  if (msg.type === "ping") return { splitSupported: typeof chrome.tabs.createSplit === "function", dynamicProviders: true, protocol: 3 };
+  const needsProvider = msg.type === "start" || msg.type === "permission" || msg.type === "permission_status";
   const url = needsProvider ? providerUrl(text(msg.url)) : null;
   if (needsProvider && (!url || (url.protocol !== "https:" && !["localhost", "127.0.0.1"].includes(new URL(app).hostname)))) {
     throw Error("Use an HTTPS link to the provider’s website.");
   }
+  if (url && msg.type === "permission_status") return { permission: await chrome.permissions.contains({origins:[hostPattern(url)]}) };
   if (url && msg.type === "permission") {
     if (await chrome.permissions.contains({ origins: [hostPattern(url)] })) return { permission: true };
     const target = new URL(chrome.runtime.getURL("permissions.html"));
@@ -92,31 +93,28 @@ async function handle(msg: Record<string, unknown>, sender: ExternalSender, app:
     const params = { url: url.href, windowId: tab.windowId, index: tab.index + 1 };
     let providerTab: ChromeTab;
     let split = false;
-    let reusedSplitId: number | undefined;
-    const reused = msg.reuseProviderTab === true;
-    if (reused) {
-      providerTab = await existingProviderTab(url, tab);
-      if (chrome.tabs.createSplit && chrome.tabs.unsplit && Math.abs(tab.index - providerTab.index) === 1) {
-        const providerId = providerTab.id!;
-        const pair: [number, number] = tab.index < providerTab.index ? [opener, providerId] : [providerId, opener];
-        reusedSplitId = await chrome.tabs.createSplit(pair).catch(() => undefined);
-        split = reusedSplitId !== undefined;
-      }
-    } else if (typeof chrome.tabs.createSplit === "function") {
+    if (!msg.background && typeof chrome.tabs.createSplit === "function") {
       try {
         providerTab = await chrome.tabs.create({ ...params, active: false, splitWithTabId: opener });
         split = (providerTab.splitViewId ?? -1) >= 0;
       } catch {
-        providerTab = await chrome.tabs.create({ ...params, active: true });
+        providerTab = await chrome.tabs.create({ ...params, active: !msg.background });
       }
     } else {
-      providerTab = await chrome.tabs.create({ ...params, active: true });
+      providerTab = await chrome.tabs.create({ ...params, active: !msg.background });
     }
     if (providerTab.id === undefined) throw Error("Chrome did not return a provider tab.");
     await write(key, { tabId: providerTab.id, openerId: opener, app, origin: url.origin, capability,
-      expiresAt, split, reused, reusedSplitId, suspended: false, answers: {} });
+      expiresAt, split, billingUrl: providerUrl(text(msg.billingUrl))?.origin === url.origin ? text(msg.billingUrl) : url.href, suspended: false, answers: {} });
     chrome.alarms.create(key, { when: expiresAt });
     return { split };
+  }
+  if (msg.type === "reopen" && prior && !prior.closed) return {};
+  if (msg.type === "reopen" && prior?.closed && prior.expiresAt > Date.now() && prior.billingUrl) {
+    const fresh = await chrome.tabs.create({url: prior.billingUrl, active: false, windowId: tab.windowId});
+    if (fresh.id === undefined) throw Error("Chrome could not reopen this task.");
+    await write(key, {...prior, tabId: fresh.id, split: false, closed: false, suspended: false});
+    return {};
   }
   if (!prior || prior.closed || prior.expiresAt <= Date.now()) throw Error("The provider tab is closed or expired.");
   if (msg.type === "focus") {
@@ -127,6 +125,19 @@ async function handle(msg: Record<string, unknown>, sender: ExternalSender, app:
     prior.suspended = msg.type === "suspend";
     await write(key, prior);
     return {};
+  }
+  if (msg.type === "billing_ready" || msg.type === "receipt_ready") {
+    const existing = await chrome.tabs.get(prior.tabId);
+    if (!existing.url || new URL(existing.url).origin !== prior.origin) return { ready: false };
+    const [probe] = await chrome.scripting.executeScript({target: {tabId: prior.tabId}, func: inspectProvider,
+      args: [prior.origin, {id: "handoff", tool: msg.type}]});
+    return {ready: probe?.result?.ready === true};
+  }
+  if (msg.type === "review") {
+    if (prior.suspended) throw Error("Finish provider sign-in first.");
+    const [review] = await chrome.scripting.executeScript({target: {tabId: prior.tabId}, func: inspectProvider,
+      args: [prior.origin, {id: "review", tool: "observe_page"}]});
+    return review?.result ?? {state:"error"};
   }
   if (msg.type !== "execute") throw Error("Unknown browser request.");
   if (prior.suspended) throw Error("Browser controls are paused.");
@@ -139,9 +150,23 @@ async function handle(msg: Record<string, unknown>, sender: ExternalSender, app:
   await write(key, prior);
   let answer: Observation;
   try {
+    if (command.tool === "open_billing" && prior.billingUrl) {
+      await chrome.tabs.update(prior.tabId, {url: prior.billingUrl});
+      answer = await readAfterMove(prior, prior.billingUrl);
+    } else {
     const [result] = await chrome.scripting.executeScript({ target: { tabId: prior.tabId },
       func: inspectProvider, args: [prior.origin, command] });
     answer = result?.result ?? { state: "error" };
+    if (answer.nextUrl) {
+      const next = new URL(answer.nextUrl);
+      if (next.origin !== prior.origin || !providerUrl(next.href) || command.control?.destination !== next.pathname)
+        return {state: "blocked"};
+      await chrome.tabs.update(prior.tabId, {url: next.href});
+      answer = await readAfterMove(prior, next.href);
+    } else if (answer.state === "ok" && ["scroll_page","click_element"].includes(command.tool)) {
+      answer = await readAfterMove(prior);
+    }
+    }
   } catch {
     const existing = await chrome.tabs.get(prior.tabId).catch(() => null);
     answer = { state: existing ? "auth" : "error" };

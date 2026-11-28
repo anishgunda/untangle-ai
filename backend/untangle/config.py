@@ -24,6 +24,9 @@ class Settings(BaseSettings):
     live_browser_local_fixture: bool = False
     browserbase_api_key: str = ""
     browserbase_project_id: str = ""
+    cognee_api_key: str = ""
+    cognee_dataset: str = "public-billing-routes"
+    textract_region: str = ""
 
     @property
     def cloud_browser_ready(self) -> bool:

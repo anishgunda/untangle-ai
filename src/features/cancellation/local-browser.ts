@@ -1,7 +1,7 @@
 import { request } from "@/services/api";
 import type { CancellationTask } from "@/types/domain";
 
-export type BrowserOutcome = "immediate" | "scheduled" | "renewal_disabled" | "unverified";
+export type BrowserOutcome = "immediate" | "scheduled" | "renewal_disabled" | "unverified" | "downgrade_scheduled" | "offer_accepted" | "already_inactive" | "inspected";
 export type BrowserCommand = { id: string; tool: string; element?: string; direction?: "up" | "down" };
 export type LiveTask = CancellationTask & {
   providerUrl: string; capability: string; expiresAt: string; command: BrowserCommand | null; outcome: BrowserOutcome | null;
@@ -58,8 +58,4 @@ export const liveCancellation = {
 
 export function taskMessage<T>(id: string, task: LiveTask, type: string, payload?: object) {
   return browserMessage<T>(id, { type, taskId: task.id, capability: task.capability, ...payload });
-}
-
-export function openTask(id: string, task: LiveTask, reuseProviderTab: boolean) {
-  return taskMessage<{ split: boolean }>(id, task, "start", { url: task.providerUrl, expiresAt: task.expiresAt, reuseProviderTab });
 }

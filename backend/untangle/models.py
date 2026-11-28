@@ -111,7 +111,7 @@ CancellationTask = Table(
     "CancellationTask", metadata,
     Column("id", UUID(as_uuid=True), primary_key=True, default=uuid4),
     Column("workspaceId", UUID(as_uuid=True), nullable=False),
-    Column("subscriptionId", UUID(as_uuid=True), nullable=False),
+    Column("subscriptionId", UUID(as_uuid=True)),
     Column("providerUrl", String(300)),
     Column("status", TaskStatusType, nullable=False),
     Column("mode", TaskModeType, nullable=False, server_default=text("'demo'")),
@@ -167,11 +167,24 @@ ProviderCancellationRoute = Table(
     CheckConstraint("verification_status IN ('verified', 'stale')", name="ProviderCancellationRoute_status_valid"),
 )
 
+BrowserCandidate = Table(
+    "BrowserCandidate", metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True, default=uuid4),
+    Column("workspaceId", UUID(as_uuid=True), nullable=False),
+    Column("provider", String(80), nullable=False),
+    Column("url", String(300), nullable=False),
+    Column("receiptDetails", String(600)),
+    ForeignKeyConstraint(["workspaceId"], ["untangle.Workspace.id"], ondelete="CASCADE"),
+)
+Index("BrowserCandidate_owner_provider_url", BrowserCandidate.c.workspaceId, BrowserCandidate.c.provider,
+      BrowserCandidate.c.url, unique=True)
+
 LiveBrowserRun = Table(
     "LiveBrowserRun", metadata,
     Column("taskId", UUID(as_uuid=True), primary_key=True),
     Column("workspaceId", UUID(as_uuid=True), nullable=False),
-    Column("subscriptionId", UUID(as_uuid=True), nullable=False),
+    Column("subscriptionId", UUID(as_uuid=True)),
+    Column("candidateId", UUID(as_uuid=True)),
     Column("capability", String(64), nullable=False),
     Column("expiresAt", TIMESTAMP(precision=3), nullable=False),
     Column("sessionId", String(80)),
@@ -194,7 +207,7 @@ CancellationConfirmation = Table(
     Column("id", UUID(as_uuid=True), primary_key=True, default=uuid4),
     Column("taskId", UUID(as_uuid=True), nullable=False),
     Column("workspaceId", UUID(as_uuid=True), nullable=False),
-    Column("subscriptionId", UUID(as_uuid=True), nullable=False),
+    Column("subscriptionId", UUID(as_uuid=True)),
     Column("confirmationReference", String(128)),
     Column("evidenceMetadata", JSONB, nullable=False),
     Column("verifiedAt", TIMESTAMP(precision=3), nullable=False),

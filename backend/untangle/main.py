@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import JSONResponse, RedirectResponse
 from svix.webhooks import Webhook, WebhookVerificationError
 
-from . import analytics, live_browser, records
+from . import analytics, billing_import, live_browser, records
 from .agent import AgentContext, active_task, get_provider
 from .config import settings
 from .db import rate_sessions, session, sessions

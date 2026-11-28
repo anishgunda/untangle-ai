@@ -36,7 +36,7 @@ let context;
 try {
   await Promise.all([listen(dashboard, 3000), listen(fixture, 4173)]);
   context = await chromium.launchPersistentContext(resolve(profileDir, "profile"), {
-    executablePath: chromium.executablePath(),
+    executablePath: process.env.CHROMIUM_TEST_EXECUTABLE || chromium.executablePath(),
     args: ["--disable-extensions-except=" + extension, "--load-extension=" + extension],
     ignoreDefaultArgs: ["--disable-extensions"],
     headless: true,
@@ -55,7 +55,8 @@ try {
   }), { id, message });
 
   const grant = { taskId: randomUUID(), capability: "c".repeat(64) };
-  assert.equal((await send({ type: "ping" })).splitSupported, true, "Use Chrome for Testing 155 or later.");
+  const capabilities = await send({type:"ping"});
+  assert.equal(capabilities.protocol, 3);
   assert.equal((await send({ type: "ping" })).dynamicProviders, true);
   const prompt = context.waitForEvent("page");
   assert.deepEqual(await send({ type: "permission", url: "https://billing.example.org/subscriptions" }), { permission: false });
@@ -65,22 +66,22 @@ try {
   await permissionPage.close();
   await assert.rejects(send({ type: "permission", url: "http://billing.example.org/" }), /HTTPS/);
   const opened = await send({ type: "start", ...grant, url: fixtureOrigin + "/", expiresAt: new Date(Date.now() + 300000).toISOString() });
-  assert.equal(opened.split, true);
+  assert.equal(typeof opened.split, 'boolean');
   const provider = context.pages().find(candidate => candidate !== page) ?? await context.waitForEvent("page");
   await provider.waitForURL(fixtureOrigin + "/");
 
   const command = (tool, args = {}) => send({ type: "execute", ...grant, command: { id: randomUUID(), tool, ...args } });
   const observed = await command("observe_page");
-  const link = observed.elements.find(element => element.label === "Manage membership");
-  assert.ok(link?.navigable);
-  assert.equal((await command("click_element", { element: link.id })).state, "ok");
+  const link = observed.controls.find(element => element.label === "Manage membership");
+  assert.equal(link?.kind, 'link');
+  assert.equal((await command("click_element", { element: link.id, expectedPath: observed.page.path, control:{...link,action_class:'SAFE_NAVIGATION'} })).state, "ok");
   await provider.waitForURL("**/manage.html");
-  assert.equal((await command("click_element", { element: link.id })).state, "stale");
+  assert.equal((await command("click_element", { element: link.id, expectedPath: observed.page.path, control:{...link,action_class:'SAFE_NAVIGATION'} })).state, "stale");
 
   const offer = await command("observe_page");
-  const final = offer.elements.find(element => element.label === "Confirm cancellation");
+  const final = offer.controls.find(element => element.label === "Confirm cancellation");
   assert.ok(final);
-  assert.equal((await command("click_element", { element: final.id })).state, "blocked");
+  assert.equal((await command("click_element", { element: final.id, control:{...final,action_class:"FINAL_CANCELLATION"} })).state, "blocked");
   await provider.getByRole("button", { name: "Confirm cancellation" }).click();
   await provider.waitForURL("**/receipt.html*");
   assert.deepEqual((await command("verify_cancellation")).evidence, ["Membership cancelled"]);
@@ -91,6 +92,7 @@ try {
   await provider.getByLabel("Sample password").fill("fixture-only");
   await provider.getByRole("button", { name: "Continue to membership" }).click();
   await provider.waitForURL("**/index.html*");
+  assert.equal((await send({type:"billing_ready",...grant})).ready,true);
   await send({ type: "resume", ...grant });
   assert.equal((await command("observe_page")).state, "ok");
 
@@ -100,15 +102,12 @@ try {
   const existing = await context.newPage();
   await existing.goto(fixtureOrigin + "/");
   await existing.evaluate(() => sessionStorage.setItem("tab-state", "present before connecting"));
-  const reuse = { taskId: randomUUID(), capability: "c".repeat(64), url: fixtureOrigin + "/",
-    expiresAt: new Date(Date.now() + 300000).toISOString(), reuseProviderTab: true };
-  assert.equal((await send({ type: "start", ...reuse })).split, true);
-  assert.equal(context.pages().length, 2);
-  assert.equal((await send({ type: "execute", ...reuse, command: { id: randomUUID(), tool: "observe_page" } })).state, "ok");
-  await send({ type: "close", ...reuse });
-  assert.equal(existing.isClosed(), false);
-  assert.equal(await existing.evaluate(() => sessionStorage.getItem("tab-state")), "present before connecting");
-  console.log("Verified Split View, scoped messaging, sign-in handoff, receipt checking, tab cleanup and reuse of the original provider tab.");
+  const other = {taskId:randomUUID(),capability:"d".repeat(64),url:fixtureOrigin+"/",expiresAt:new Date(Date.now()+300000).toISOString()};
+  await send({type:"start",...other,background:true});
+  assert.equal(context.pages().length,3);
+  await send({type:"close",...other});
+  assert.equal(existing.isClosed(),false);
+  console.log("Verified task-owned tabs, scoped permissions, sign-in handoff and provider-only confirmation.");
 } finally {
   await context?.close();
   dashboard.close();

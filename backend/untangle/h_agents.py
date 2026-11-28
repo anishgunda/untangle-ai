@@ -63,6 +63,8 @@ TOOLS = [
     tool("click_element", "Click a permitted, non-destructive UI or navigation control such as links, tabs, account menus, settings buttons, sidebar toggles, modal close buttons, or subscription management controls. Automatically return an updated page observation. Sensitive account changes require customer approval.", ELEMENT),
     tool("highlight_element", "Highlight an observed element in the provider tab.", ELEMENT),
     tool("scroll_page", "Scroll the provider tab.", {"direction": {"type": "string", "enum": ["up", "down"]}}),
+    tool("report_observed_option", "Record a field interpreted from a verbatim line of the latest observation. Use this for account-specific terms missing from the structured subscription facts.",
+         {"fields": {"type": "array", "maxItems": 12, "items": {"type": "object", "properties": {"field": {"type": "string"}, "quote": {"type": "string"}}, "required": ["field", "quote"], "additionalProperties": False}}}),
     tool("request_user_input", "Pause for authentication, CAPTCHA, ambiguous actions, or other manual steps.",
          TEXT | ELEMENT | {"reason": {"type": "string", "enum": ["AUTH_REQUIRED", "MANUAL_ONLY_STEP", "NO_CANCELLATION_PATH_FOUND", "UNKNOWN_PAGE_STATE"]}},
          required=["message"]),
@@ -341,14 +343,22 @@ async def h_request(method: str, path: str, body=None, *, key: str | None = None
     raise ApiError(502, "h_response", "H Agents returned an unexpected response.")
 
 
-async def start_h_session(task_id) -> str:
+async def start_h_session(task_id, objective="cancel") -> str:
     model = settings().hai_model.strip()
     agent = {"name": "untangle-consumer-advocate", "description": "Guides a customer through subscription cancellation.",
              "instructions": INSTRUCTIONS, "environments": [], "tools": TOOLS}
     if model:
         agent["model"] = model
+    goal = "Observe the provider page, check whether the subscription settings are accessible, and use the shortest safe route to the cancellation controls."
+    if objective == "inspect":
+        goal = ("Inspect billing and management options without changing the account. Read the current tier, price, cycle, renewal, "
+                "lower tier and price, effective date, commitment and lost features. Navigate to plan or cancellation options. "
+                "Use report_observed_option with exact visible quotes for missing lower_tier, lower_price, feature_loss, effective_date or commitment. "
+                "Protect existing access unless the customer approves a fully described loss. For a limited offer read its duration and the regular price afterwards. "
+                "Use request_approval when an evidenced change and its terms are visible. Never accept an offer or submit a change.")
+        agent["instructions"] = ("This is a read-only billing inspection for a spending proposal. Discover the most suitable evidenced lower tier or cancellation terms and retention offers. Use the browser safety rules below. The inspection objective takes priority over any default cancellation goal. " + INSTRUCTIONS)
     result = await h_request("POST", "sessions", {
-        "agent": agent, "messages": "Observe the provider page, check whether the subscription settings are accessible, and use the shortest safe route to the cancellation controls.",
+        "agent": agent, "messages": goal,
         "max_steps": 45, "max_time_s": 720, "queue": False, "delete_after_min": 60,
     }, key=str(task_id))
     try:

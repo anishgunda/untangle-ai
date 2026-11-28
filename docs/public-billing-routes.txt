@@ -1,0 +1,9 @@
+Public billing relationships for the Cognee dataset public-billing-routes
+
+Google Play purchases are billed by Google Play. A subscription purchased through Google Play is managed in the purchasing Google account at https://play.google.com/store/account/subscriptions . This applies when the customer identifies the purchase as Google Play billing. Using an Android device alone is insufficient to establish the billing channel.
+Source https://support.google.com/googleplay/answer/7018481
+Source checked 2026-11-28.
+
+Spotify Premium can be billed directly or by a partner. A directly billed account is managed at https://www.spotify.com/account/ . For a partner-billed subscription, identify the payment partner and use that partner's management portal. A Google Play receipt for a Spotify subscription identifies Google Play as the biller.
+Source https://support.spotify.com/us/article/cancel-premium/
+Source checked 2026-11-28.
