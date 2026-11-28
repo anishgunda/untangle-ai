@@ -13,7 +13,7 @@ import { ProviderMirror } from "./provider-mirror";
 import { browserMessage, liveCancellation, openTask, taskMessage, type Control, type LiveAvailability, type LiveTask } from "./local-browser";
 
 const statusLabels = {
-  created: "Queued", starting: "Connecting to H Agents", running: "Navigating provider", waiting_for_login: "Your turn",
+  created: "Ready", starting: "Connecting to H Agents", running: "Navigating provider", waiting_for_login: "Your turn",
   waiting_for_approval: "Confirmation required", paused: "Paused", verifying: "Checking confirmation",
   completed: "Verified", failed: "Could not verify", cancelled: "Stopped",
 };
@@ -98,7 +98,7 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
   const status = task?.status;
   const lastHandoff = useRef("");
   useEffect(() => {
-    if (!task?.paired || task.batched || !connected || !["waiting_for_login", "waiting_for_approval"].includes(task.status)) {
+    if (!task?.paired || !connected || !["waiting_for_login", "waiting_for_approval"].includes(task.status)) {
       lastHandoff.current = "";
       return;
     }
@@ -159,7 +159,7 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
   }, [active]);
 
   useEffect(() => {
-    if ((!cloud && !connected) || held || pending || !taskId || !status || !["created", "starting", "running", "verifying"].includes(status)) return;
+    if ((!cloud && !connected) || held || pending || !taskId || !status || !["starting", "running", "verifying"].includes(status)) return;
     const abort = new AbortController();
     const revision = generation.current;
     let timeout = 0;
@@ -186,7 +186,7 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
         }
         failures = 0;
         update(next);
-        if (next.status === "running" || next.status === "verifying" || next.status === "starting" || next.status === "created") {
+        if (next.status === "running" || next.status === "verifying" || next.status === "starting") {
           timeout = window.setTimeout(() => void loop(), 2000);
         } else if (isTerminal(next.status)) {
           sessionStorage.removeItem(reuseKey(next.id));
@@ -206,18 +206,6 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
     timeout = window.setTimeout(() => void loop(), status === "starting" ? 0 : 2000);
     return () => { abort.abort(); window.clearTimeout(timeout); };
   }, [cloud, connected, held, id, pending, refresh, status, taskId, update]);
-
-  useEffect(() => {
-    const current = latest.current;
-    if (!current?.batched || !connected || !status || !["waiting_for_login", "waiting_for_approval", "paused"].includes(status)) return;
-    let cancelled = false;
-    void openTask(id, current, false).then(result => {
-      if (!cancelled) setSplit(result.split);
-    }, cause => {
-      if (!cancelled) setError(cause.message);
-    });
-    return () => { cancelled = true; };
-  }, [connected, id, status, taskId]);
 
   async function connect(nextId = id) {
     const connection = await browserMessage<{ instance?: string; dynamicProviders?: boolean; reuseProviderTab?: boolean }>(nextId, { type: "ping" });

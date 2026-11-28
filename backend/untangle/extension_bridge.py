@@ -78,8 +78,7 @@ async def serve(socket: WebSocket):
             binding = dict(context.get("bridge") or {})
             live.authorize(run, hello["capability"])
             if (task["status"] in TERMINAL or origin != "chrome-extension://" + binding["extension"]
-                    or binding.get("until", 0) < time.time()
-                    or (not context.get("batch") and binding.get("tab", tab) != tab)
+                    or binding.get("until", 0) < time.time() or binding.get("tab", tab) != tab
                     or not compare_digest(binding["instance"], digest(hello["proof"]))
                     or not compare_digest(binding["ticket"], digest(hello["ticket"]))
                     or hello["provider"] != live.origin_for(task["providerUrl"])):

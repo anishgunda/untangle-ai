@@ -205,28 +205,6 @@ try {
   }
   await send({ type:"close",...fields });
   assert.equal(context.pages().length,1);
-  if (!integrated) {
-    assert.equal(identity.batchSupported, true);
-    assert.equal((await send({type:"batchPermission",urls:["https://billing.example.org/"],checkOnly:true})).permission,false);
-    assert.equal((await send({type:"batchPermission",urls:[fixtureOrigin+"/",fixtureOrigin+"/manage.html"]})).permission,true);
-    const batch = Array.from({length:4}, () => ({
-      type:"start",taskId:randomUUID(),capability:"f".repeat(64),batch:true,background:true,
-      expiresAt:new Date(Date.now()+3600000).toISOString(),url:fixtureOrigin+"/manage.html",
-    }));
-    // Use four distinct task bindings for one extension installation.
-    for (const item of batch) {
-      assert.equal((await send(item)).split,false);
-    }
-    const providerCount = () => worker.evaluate(async () => (await chrome.tabs.query({url:"http://127.0.0.1:4173/*"})).length);
-    assert.equal(await providerCount(),4);
-    for (const task of batch) {
-      const preview = await send({...task,background:false});
-      assert.equal(preview.split, identity.splitSupported);
-      assert.equal(await providerCount(),4,"Preview reuses the batch task's original provider tab");
-    }
-    for (const task of batch) await send({...task,type:"close"});
-    assert.equal(context.pages().length,1);
-  }
   console.log(integrated ? "Real Chrome, FastAPI, signed test identity and PostgreSQL verified with fixture H tool calls." :
     "Unpacked extension, panel document, provider permission, tab binding, native takeover and website command denial passed.");
 } finally {

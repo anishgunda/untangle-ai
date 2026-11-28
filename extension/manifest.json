@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Untangle AI",
-  "version": "0.4.0",
+  "version": "0.3.6",
   "description": "Connects Untangle to your provider tab.",
   "minimum_chrome_version": "116",
   "incognito": "not_allowed",

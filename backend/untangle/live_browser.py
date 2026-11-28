@@ -9,7 +9,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import Field
-from sqlalchemy import func, insert, select, text, update
+from sqlalchemy import insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .agent import APPROVAL_TYPE, TERMINAL, AgentContext, active_task, approval_scope, owned_task, task_scope, task_view
@@ -202,7 +202,6 @@ async def view(ctx, task, run):
                    cache_hit=context.get("route_status") == "hit", route_status=context.get("route_status", "miss"),
                    navigation_state=context.get("navigation_state"))
     payload["paired"] = bool(context.get("bridge"))
-    payload["batched"] = bool(context.get("batch"))
     if not payload["paired"] and run["browserMode"] == "extension" and task["status"] in ("running", "verifying") and pending and pending.get("dispatch"):
         payload["command"] = pending["dispatch"]
     return {"data": payload}
@@ -263,20 +262,10 @@ def browser_mode(destination):
 @router.post("")
 async def start(db: Tx, owner: Viewer, body: Start):
     await throttle(f"live-start:{owner.id}", 10, 60)
-    return await create_task(db, owner, body)
-
-
-async def create_task(db, owner, body, batch=None):
     ctx = AgentContext(db, owner)
     # Serialize task creation against another live start for this subscription.
     await db.execute(select(Subscription.c.id).where(*plan_filter(owner), Subscription.c.id == body.subscriptionId).with_for_update())
     item = await get_subscription(db, owner, body.subscriptionId)
-    if batch:
-        prior = await db.scalar(select(LiveBrowserRun.c.taskId).where(
-            LiveBrowserRun.c.workspaceId == owner.id, LiveBrowserRun.c.subscriptionId == body.subscriptionId,
-            LiveBrowserRun.c.pageContext["batch"].astext == batch))
-        if prior:
-            return await view(ctx, *(await run_for(ctx, prior)))
     url = item["websiteUrl"] or ""
     destination = provider_destination(url)
     if message := unavailable_message(url, destination):
@@ -291,31 +280,22 @@ async def create_task(db, owner, body, batch=None):
     existing = await active_task(ctx, item["id"])
     if existing:
         task, run = await run_for(ctx, existing, lock=True)
-        context = run["pageContext"] or {}
-        bridge = context.get("bridge")
-        same_extension = bool(body.pairing and bridge and
-                              all(bridge.get(key) == value for key, value in body.pairing.model_dump().items()))
-        if batch and run["expiresAt"] > now():
-            if not same_extension:
-                raise ApiError(409, "active_cancellation", "An existing cancellation is using another browser. Finish it before starting this batch.")
-            if not context.get("batch"):
-                await save_run(ctx, run, pageContext=context | {"batch": batch})
-            return await view(ctx, task, run)
-        if not body.pairing or (same_extension and run["expiresAt"] > now()):
+        bridge = (run["pageContext"] or {}).get("bridge")
+        if not body.pairing or (bridge and run["expiresAt"] > now() and
+                                all(bridge.get(key) == value for key, value in body.pairing.model_dump().items())):
             return await view(ctx, task, run)
         await stop(ctx, task, run)
     at = now()
     domain = urlsplit(destination).hostname
     cached = await get_cached_cancel_url(db, domain) if mode == "cloud" and scoped_url(destination, destination) else None
     task = (await db.execute(insert(CancellationTask).values(
-        workspaceId=owner.id, subscriptionId=item["id"], providerUrl=destination, mode="live", status="created" if batch else "starting",
+        workspaceId=owner.id, subscriptionId=item["id"], providerUrl=destination, mode="live", status="starting",
         scenario="standard", stage="account", startedAt=at, updatedAt=at,
     ).returning(CancellationTask))).mappings().one()
     run = (await db.execute(insert(LiveBrowserRun).values(
         taskId=task["id"], workspaceId=owner.id, subscriptionId=item["id"], capability=token_hex(32),
-        expiresAt=at + (timedelta(hours=24) if batch else timedelta(minutes=15)), browserMode=mode,
-        pageContext=({"bridge": body.pairing.model_dump()} | ({"batch": batch} if batch else {}))
-        if body.pairing else {"route_status": "checking", "cached_route": cached} if cached else None,
+        expiresAt=at + timedelta(minutes=15), browserMode=mode,
+        pageContext={"bridge": body.pairing.model_dump()} if body.pairing else {"route_status": "checking", "cached_route": cached} if cached else None,
     ).returning(LiveBrowserRun))).mappings().one()
     await audit(db, item, "attempt", "Started a live cancellation")
     return await view(ctx, task, run)
@@ -519,27 +499,13 @@ async def execute_cloud(ctx, task, run, command, capability):
     return await apply_observation(ctx, task, run, body)
 
 
-async def h_slot_available(db):
-    # All starts use the same PostgreSQL lock across API workers.
-    if not await db.scalar(text("SELECT pg_try_advisory_xact_lock(487195628)")):
-        return False
-    active = await db.scalar(select(func.count()).select_from(LiveBrowserRun.join(CancellationTask)).where(
-        LiveBrowserRun.c.sessionId.is_not(None), LiveBrowserRun.c.expiresAt > now(),
-        CancellationTask.c.status.not_in(TERMINAL)))
-    return active < min(3, settings().hai_concurrency)
-
-
 @router.post("/{task_id}/poll")
 async def poll(db: Tx, owner: Viewer, task_id: UUID, body: Grant):
-    await throttle(f"live-poll:{owner.id}:{task_id}", 42, 60)
+    await throttle(f"live-poll:{owner.id}", 42, 60)
     ctx = AgentContext(db, owner)
     task, run = await run_for(ctx, task_id, lock=True)
     authorize(run, body.capability)
-    context = run["pageContext"] or {}
-    if task["status"] == "created" and context.get("batch"):
-        if not (context.get("bridge") or {}).get("socket"):
-            return await view(ctx, task, run)
-    elif task["status"] not in ("starting", "running", "verifying"):
+    if task["status"] not in ("starting", "running", "verifying"):
         return await view(ctx, task, run)
     if run["browserMode"] == "cloud":
         if not run["browserSessionId"]:
@@ -575,16 +541,7 @@ async def poll(db: Tx, owner: Viewer, task_id: UUID, body: Grant):
     if run["pending"]:
         return await view(ctx, task, run)
     if not run["sessionId"]:
-        if not await h_slot_available(db):
-            return await view(ctx, task, run)
-        try:
-            session_id = await start_h_session(task_id)
-        except ApiError as error:
-            if error.code == "h_limit" and context.get("batch"):
-                return await view(ctx, task, run)
-            raise
-        await save_run(ctx, run, sessionId=session_id,
-                       **({"expiresAt": now() + timedelta(minutes=15)} if context.get("batch") else {}))
+        await save_run(ctx, run, sessionId=await start_h_session(task_id))
         task = await change(ctx, task, "running", "Connected to H Agents.")
         return await view(ctx, task, run)
     status = await h_request("GET", f"sessions/{run['sessionId']}/status")

@@ -11,11 +11,9 @@ import { useWorkspace } from "@/hooks/workspace";
 import { subscriptionService } from "@/services";
 import { categories, colors, currencies, cycles, icons, type Currency, type Subscription, type SubscriptionInput } from "@/types/domain";
 
-function SubscriptionForm({ item, draft, currency, close, onSaved }: {
-  item?: Subscription; draft?: SubscriptionInput; currency: Currency; close: () => void; onSaved?: () => void;
-}) {
+function SubscriptionForm({ item, currency, close }: { item?: Subscription; currency: Currency; close: () => void }) {
   const { run } = useWorkspace();
-  const initial: SubscriptionInput = item ?? draft ?? {
+  const initial: SubscriptionInput = item ?? {
     provider: "", plan: "", website: "", category: "Entertainment", amount: Number.NaN, currency, cycle: "monthly", nextBilling: format(new Date(), "yyyy-MM-dd"), reminder: "", notes: "", autoRenew: true, icon: "box", color: "violet",
   };
   const { register, handleSubmit, watch, setValue, formState: { errors, isSubmitting } } = useForm<SubscriptionInput>({
@@ -25,7 +23,7 @@ function SubscriptionForm({ item, draft, currency, close, onSaved }: {
   const color = watch("color");
   const submit = handleSubmit(async values => {
     const saved = await run(() => item ? subscriptionService.update(item.id, values) : subscriptionService.create(values), item ? "Subscription updated" : "Subscription added");
-    if (saved) { onSaved?.(); close(); }
+    if (saved) close();
   });
   return <form onSubmit={submit} className="subscription-form" noValidate>
     <div className="modal-body form-grid">
@@ -47,11 +45,9 @@ function SubscriptionForm({ item, draft, currency, close, onSaved }: {
   </form>;
 }
 
-export function SubscriptionDialog({ open, close, item, draft, onSaved }: {
-  open: boolean; close: () => void; item?: Subscription; draft?: SubscriptionInput; onSaved?: () => void;
-}) {
+export function SubscriptionDialog({ open, close, item }: { open: boolean; close: () => void; item?: Subscription }) {
   const { data } = useWorkspace();
   return <Modal open={open} onOpenChange={value => { if (!value) close(); }} title={item ? "Edit subscription" : "Add subscription"} description={item ? `Update your ${item.provider} plan.` : "Enter the details of a recurring payment you want to track."} wide>
-    {open && <SubscriptionForm key={item?.id ?? "new"} item={item} draft={draft} onSaved={onSaved} currency={data?.settings.currency ?? "GBP"} close={close} />}
+    {open && <SubscriptionForm key={item?.id ?? "new"} item={item} currency={data?.settings.currency ?? "GBP"} close={close} />}
   </Modal>;
 }

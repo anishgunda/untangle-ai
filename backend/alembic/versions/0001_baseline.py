@@ -23,7 +23,6 @@ def upgrade() -> None:
     inspector = inspect(op.get_bind())
     tables = [table for table in metadata.tables.values() if table.name not in {"LiveBrowserRun", "ProviderCancellationRoute"}]
     expected = {table.name: {column.name for column in table.columns} for table in tables}
-    expected["UserSettings"].discard("monthlyBudget")
     existing = set(inspector.get_table_names(schema=SCHEMA))
     if not existing.intersection(expected):
         execute_ddl("0001_initial.sql")

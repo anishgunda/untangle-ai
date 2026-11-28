@@ -7,8 +7,6 @@ import { ActivityRow, Empty, PageMotion, Panel, ProviderIcon, StatusBadge } from
 import { useWorkspace } from "@/hooks/workspace";
 import { money, monthlyCost, renewalLabel, renewals, scopedActive } from "@/lib/finance";
 import { AddSubscription } from "@/features/subscriptions/controls";
-import { MonthlyBudget } from "./monthly-budget";
-import { RecurringImport } from "./recurring-import";
 import { CategoryChart, TrendChart } from "./charts";
 
 function HeroArtwork() {
@@ -42,10 +40,6 @@ export function Dashboard() {
     </header>
     {!subscriptions.length && <div className="panel"><Empty title="Add your first subscription" description="Start with a recurring payment you know. Untangle will calculate your monthly equivalent and track its next renewal." /></div>}
     <div className="metric-grid">{cards.map(({ label, value, caption, Icon, tone }) => <section className="panel metric" key={label}><div className="metric-top"><h2>{label}</h2><span className={`soft-icon tone-${tone}`}><Icon size={18} /></span></div><strong className="metric-value">{value}</strong><p>{caption}</p></section>)}</div>
-    {data.mode === "account" && <>
-      <MonthlyBudget key={currency} currency={currency} subscriptions={subscriptions} />
-      <RecurringImport currency={currency} subscriptions={subscriptions} />
-    </>}
     <div className="dashboard-grid">
       <TrendChart values={data.history} currency={currency} />
       <CategoryChart items={scopedActive(subscriptions, currency)} currency={currency} />
