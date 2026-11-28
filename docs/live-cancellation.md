@@ -1,4 +1,12 @@
-# Live cancellation in the customer’s Chrome
+# Live cancellation
+
+## In-app browser
+
+Set `BROWSERBASE_API_KEY` and `BROWSERBASE_PROJECT_ID` on the FastAPI host alongside the existing H Agents settings. Apply `alembic upgrade head` when deploying the backend. With both Browserbase settings present, new HTTPS cancellations use the in-app browser. FastAPI keeps a browser connection open for each task. A backend restart can end an active browser session. Existing cancellation tasks keep the browser mode they started with. Stop a stalled extension task before starting a new one.
+
+The live panel shows the remote browser while H Agents reads the page and navigates. Use **Take control** to pause the agent and interact with the provider. Sign in directly in the preview, complete any security check, then resume. Make the final cancellation click yourself when prompted. Untangle only records cancellation after verifying the provider’s response. Each task uses a fresh browser session, and any local login stays in the customer’s Chrome profile. [Browserbase Live View](https://docs.browserbase.com/platform/browser/observability/session-live-view) · [H custom tools](https://hub.hcompany.ai/agents-api/custom-tools)
+
+## Chrome extension
 
 Untangle uses the H Agents API for decisions and a Manifest V3 extension for local browser access. The backend starts an inline agent with custom tools and an empty environment list. The extension opens a task-specific provider tab in the same Chrome profile. Chrome can reuse an existing provider session, and the customer enters credentials or completes MFA directly on the provider page.
 

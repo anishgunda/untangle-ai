@@ -5,6 +5,7 @@ export type BrowserOutcome = "immediate" | "scheduled" | "renewal_disabled" | "u
 export type BrowserCommand = { id: string; tool: string; element?: string; direction?: "up" | "down" };
 export type LiveTask = CancellationTask & {
   providerUrl: string; capability: string; expiresAt: string; command: BrowserCommand | null; outcome: BrowserOutcome | null;
+  browserMode?: "extension" | "cloud"; browserReady?: boolean;
 };
 type BrowserReply<T> = { ok: true; data: T } | { ok: false; error: string };
 type Runtime = {
@@ -32,12 +33,13 @@ export function browserMessage<T>(id: string, message: object): Promise<T> {
 }
 
 const path = "/api/v1/live-cancellations";
-export type LiveAvailability = { available: boolean; providerUrl?: string | null; message?: string | null; task: LiveTask | null };
+export type LiveAvailability = { available: boolean; providerUrl?: string | null; message?: string | null; task: LiveTask | null; browserMode?: "extension" | "cloud" };
 const taskPath = (task: LiveTask, action: string) => path + "/" + task.id + "/" + action;
 export const liveCancellation = {
   current: (subscription: string, signal?: AbortSignal) =>
     request<LiveAvailability>(path + "/subscriptions/" + encodeURIComponent(subscription), "GET", undefined, signal),
   start: (subscriptionId: string) => request<LiveTask>(path, "POST", { subscriptionId }),
+  preview: (task: LiveTask, signal?: AbortSignal) => request<{ url: string }>(taskPath(task, "preview"), "GET", undefined, signal),
   poll: (task: LiveTask, signal?: AbortSignal) => request<LiveTask>(taskPath(task, "poll"), "POST", { capability: task.capability }, signal),
   result: (task: LiveTask, command: BrowserCommand, observation: object, signal?: AbortSignal) =>
     request<LiveTask>(taskPath(task, "result"), "POST", { ...observation, capability: task.capability, callId: command.id }, signal),

@@ -20,6 +20,7 @@ from .agent import AgentContext, active_task, get_provider
 from .config import settings
 from .db import rate_sessions, session, sessions
 from .errors import ApiError
+from .cloud_browser import check_access, close_connections
 from .h_agents import h_request
 from .middleware import PRIVATE_HEADERS, RequestGuards, error_response
 from .models import CancellationTask, Workspace
@@ -51,7 +52,8 @@ def data(payload):
 async def health(request: Request):
     async with sessions().begin() as tx:
         await tx.execute(text("SELECT 1"))
-    return data({"status": "ok", "hAgents": request.app.state.h_agents})
+    return data({"status": "ok", "hAgents": request.app.state.h_agents, "browserService": request.app.state.browser_service,
+                 "browserMode": "cloud" if settings().cloud_browser_ready else "extension"})
 
 
 @router.get("/workspace", response_model=Envelope[WorkspaceOut], response_model_exclude_none=True)
@@ -284,6 +286,7 @@ async def webhook(request: Request, db: Tx):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.h_agents = "not_configured"
+    app.state.browser_service = "not_configured"
     if settings().hai_api_key:
         try:
             await h_request("GET", "agents")
@@ -292,7 +295,16 @@ async def lifespan(app: FastAPI):
             logger.warning("H Agents startup check failed (%s)", error.code)
         else:
             app.state.h_agents = "connected"
+    if settings().cloud_browser_ready:
+        try:
+            await check_access()
+        except ApiError as error:
+            app.state.browser_service = "unavailable"
+            logger.warning("Browserbase startup check failed (%s)", error.code)
+        else:
+            app.state.browser_service = "connected"
     yield
+    await close_connections()
     for factory in (sessions, rate_sessions):
         if factory.cache_info().currsize:
             await factory().kw["bind"].dispose()

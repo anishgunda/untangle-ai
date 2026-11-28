@@ -176,6 +176,98 @@ def test_unknown_provider_receipt_requires_an_explicit_outcome():
 
 
 @pytest.mark.asyncio
+async def test_cloud_cancellation_needs_no_extension_and_keeps_manual_handoff(api, monkeypatch):
+    from untangle import live_browser
+
+    client, prefix, _, _ = api
+    monkeypatch.setenv("HAI_API_KEY", "fixture-key")
+    monkeypatch.setenv("BROWSERBASE_API_KEY", "fixture-key")
+    monkeypatch.setenv("BROWSERBASE_PROJECT_ID", "fixture-project")
+    settings.cache_clear()
+    calls = [
+        {"id": "observe", "tool_name": "observe_page", "args": {}},
+        {"id": "approve", "tool_name": "request_approval", "args": {"message": "Review the final terms."}},
+        {"id": "verify", "tool_name": "verify_cancellation", "args": {}},
+    ]
+    answered = []
+    operated = []
+    released = []
+
+    async def create():
+        return "browser-fixture"
+
+    async def browser(browser_id, url, command=None, target_id=None):
+        assert browser_id == "browser-fixture" and url == PRICE["website"] + "/"
+        operated.append(command)
+        if command is None:
+            return "target-fixture"
+        assert target_id == "target-fixture"
+        if command["tool"] == "observe_page":
+            return {"state": "auth"}
+        return {"state": "ok", "evidence": ["Your subscription will not renew."]}
+
+    async def preview(browser_id):
+        assert browser_id == "browser-fixture"
+        return "https://live.browserbase.com/fixture"
+
+    async def release(browser_id):
+        released.append(browser_id)
+
+    async def start_h(_task):
+        return "agent-fixture"
+
+    async def h_request(method, path, body=None):
+        if path.endswith("/status"):
+            return {"status": "awaiting_tool_results", "pending_tool_calls": [calls[len(answered)]]}
+        assert method == "POST" and path.endswith("/tool_results")
+        answered.append(body)
+        return {}
+
+    monkeypatch.setattr(live_browser, "create_browser", create)
+    monkeypatch.setattr(live_browser, "operate_browser", browser)
+    monkeypatch.setattr(live_browser, "preview_url", preview)
+    monkeypatch.setattr(live_browser, "release_browser", release)
+    monkeypatch.setattr(live_browser, "start_h_session", start_h)
+    monkeypatch.setattr(live_browser, "h_request", h_request)
+
+    headers = auth(prefix + "_user") | {"Origin": ORIGIN}
+    stranger = auth(prefix + "_stranger") | {"Origin": ORIGIN}
+    item = result(await client.post(API + "/subscriptions", headers=headers, json=PRICE), 201)
+    base = API + "/live-cancellations"
+    new = result(await client.post(base, headers=headers, json={"subscriptionId": item["id"]}), 200)
+    assert new["browserMode"] == "cloud" and new["browserReady"] is False
+    path = base + "/" + new["id"]
+    grant = {"capability": new["capability"]}
+
+    async def poll():
+        step = result(await client.post(path + "/poll", headers=headers, json=grant), 200)
+        assert step["command"] is None
+        return step
+
+    assert (await poll())["status"] == "starting"
+    assert (await poll())["browserReady"] is True
+    assert (await client.get(path + "/preview", headers=stranger)).status_code == 404
+    assert result(await client.get(path + "/preview", headers=headers), 200)["url"].startswith("https://live.browserbase.com/")
+    assert (await poll())["status"] == "running"
+    assert (await poll())["status"] == "running"
+    assert (await client.post(path + "/result", headers=headers, json=grant | {"callId": "observe", "state": "ok"})).status_code == 409
+    assert (await poll())["status"] == "waiting_for_login"
+    assert len(operated) == 2 and not answered
+    assert (await poll())["status"] == "waiting_for_login"
+    assert len(operated) == 2
+    await client.post(path + "/control", headers=headers, json=grant | {"action": "ready"})
+    approval = (await poll())["approval"]
+    assert approval and not released
+    response = await client.post(path + "/control", headers=headers, json=grant | {"action": "approve", "approvalId": approval["id"]})
+    assert result(response, 200)["status"] == "verifying"
+    assert (await poll())["status"] == "verifying"
+    complete = await poll()
+    assert complete["status"] == "completed" and complete["outcome"] == "renewal_disabled"
+    assert released == ["browser-fixture"]
+    assert (await client.get(path + "/preview", headers=headers)).status_code == 404
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("website", "destination"), [
     ("https://grammarly.com/", "https://account.grammarly.com/subscription"),
     ("https://billing.example.org/manage", "https://billing.example.org/manage"),

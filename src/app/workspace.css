@@ -104,6 +104,13 @@ tbody small { font-weight: 450; color: var(--muted); }
 .settings-save { justify-self: end; }
 .cancellation-layout { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 16px; align-items: stretch; }
 .local-cancellation { min-width: 0; }
+.in-app-cancellation { align-items: start; }
+.in-app-browser { min-width: 0; padding: 0; overflow: hidden; }
+.in-app-browser-heading { display: flex; justify-content: space-between; gap: 12px; align-items: center; padding: 14px 16px; }
+.in-app-browser-heading h2 { margin: 0; font-size: 1rem; }
+.in-app-browser iframe { display: block; width: 100%; height: clamp(420px, 70dvh, 850px); border: 0; background: white; }
+.in-app-browser iframe[inert] { pointer-events: none; }
+.in-app-browser-empty { min-height: 300px; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 16px; }
 .local-cancellation .agent-actions, .local-cancellation .task-status { flex-wrap: wrap; }
 body:has(.local-cancellation) .sidebar, body:has(.local-cancellation) .desktop-collapse { display: none; }
 body:has(.local-cancellation) .app-content { margin-left: 0; }

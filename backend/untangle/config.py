@@ -22,6 +22,12 @@ class Settings(BaseSettings):
     hai_api_base_url: str = "https://agp.eu.hcompany.ai"
     hai_model: str = ""
     live_browser_local_fixture: bool = False
+    browserbase_api_key: str = ""
+    browserbase_project_id: str = ""
+
+    @property
+    def cloud_browser_ready(self) -> bool:
+        return bool(self.browserbase_api_key and self.browserbase_project_id)
 
     @property
     def origins(self) -> tuple[str, ...]:

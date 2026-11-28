@@ -12,6 +12,7 @@ from sqlalchemy import insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .agent import APPROVAL_TYPE, TERMINAL, AgentContext, active_task, approval_scope, owned_task, task_scope, task_view
+from .cloud_browser import create_browser, operate_browser, preview_url, release_browser
 from .config import settings
 from .db import session
 from .errors import ApiError, missing
@@ -83,6 +84,7 @@ class LiveAvailability(Input):
     providerUrl: str | None
     message: str | None
     task: dict | None
+    browserMode: Literal["extension", "cloud"]
 
 
 class Grant(Input):
@@ -158,8 +160,9 @@ async def view(ctx, task, run):
                            if payload["approval"] else None)
     pending = run["pending"]
     payload.update(providerUrl=task["providerUrl"], capability=run["capability"], expiresAt=iso(run["expiresAt"]),
-                   outcome=run["outcome"], command=None)
-    if task["status"] in ("running", "verifying") and pending and pending.get("dispatch"):
+                   outcome=run["outcome"], command=None, browserMode=run["browserMode"],
+                   browserReady=bool(run["browserTargetId"]) and task["status"] not in TERMINAL)
+    if run["browserMode"] == "extension" and task["status"] in ("running", "verifying") and pending and pending.get("dispatch"):
         payload["command"] = pending["dispatch"]
     return {"data": payload}
 
@@ -172,6 +175,12 @@ def authorize(run, supplied):
 
 
 async def finish(ctx, task, run, status, message, outcome):
+    if run["browserSessionId"]:
+        try:
+            await release_browser(run["browserSessionId"])
+        except ApiError:
+            # The provider's bounded session timeout still applies if release is unavailable.
+            pass
     await save_run(ctx, run, pending=None, outcome=outcome)
     item = await get_subscription(ctx.db, ctx.owner, task["subscriptionId"])
     activity = {"completed": "completed", "failed": "failed", "cancelled": "exited"}[status]
@@ -202,7 +211,12 @@ async def current(db: Tx, owner: Viewer, subscription_id: UUID):
                .order_by(CancellationTask.c.createdAt.desc()).limit(1))).scalar_one_or_none()
     ctx = AgentContext(db, owner)
     task = (await view(ctx, *(await run_for(ctx, task_id))))["data"] if task_id else None
-    return {"data": {"available": message is None, "providerUrl": destination, "message": message, "task": task}}
+    return {"data": {"available": message is None, "providerUrl": destination, "message": message, "task": task,
+                     "browserMode": browser_mode(destination)}}
+
+
+def browser_mode(destination):
+    return "cloud" if settings().cloud_browser_ready and destination and destination.startswith("https://") else "extension"
 
 
 @router.post("")
@@ -228,10 +242,19 @@ async def start(db: Tx, owner: Viewer, body: Start):
     ).returning(CancellationTask))).mappings().one()
     run = (await db.execute(insert(LiveBrowserRun).values(
         taskId=task["id"], workspaceId=owner.id, subscriptionId=item["id"], capability=token_hex(32),
-        expiresAt=at + timedelta(minutes=15),
+        expiresAt=at + timedelta(minutes=15), browserMode=browser_mode(destination),
     ).returning(LiveBrowserRun))).mappings().one()
     await audit(db, item, "attempt", "Started a live cancellation")
     return await view(ctx, task, run)
+
+
+@router.get("/{task_id}/preview")
+async def browser_preview(db: Tx, owner: Viewer, task_id: UUID):
+    await throttle(f"live-preview:{owner.id}", 20, 60)
+    task, run = await run_for(AgentContext(db, owner), task_id)
+    if not run["browserTargetId"] or not run["browserSessionId"] or task["status"] in TERMINAL or run["expiresAt"] <= now():
+        raise missing("Live browser")
+    return {"data": {"url": await preview_url(run["browserSessionId"])}}
 
 
 def dispatch(call):
@@ -262,7 +285,22 @@ async def poll(db: Tx, owner: Viewer, task_id: UUID, body: Grant):
     ctx = AgentContext(db, owner)
     task, run = await run_for(ctx, task_id, lock=True)
     authorize(run, body.capability)
-    if task["status"] not in ("starting", "running", "verifying") or run["pending"]:
+    if task["status"] not in ("starting", "running", "verifying"):
+        return await view(ctx, task, run)
+    if run["browserMode"] == "cloud":
+        if not run["browserSessionId"]:
+            await save_run(ctx, run, browserSessionId=await create_browser())
+            return await view(ctx, task, run)
+        if not run["browserTargetId"]:
+            target = await operate_browser(run["browserSessionId"], task["providerUrl"])
+            await save_run(ctx, run, browserTargetId=target)
+            task = await change(ctx, task, "starting", "Opened the in-app browser.")
+            return await view(ctx, task, run)
+        if run["pending"] and (command := run["pending"].get("dispatch")):
+            observation = await operate_browser(run["browserSessionId"], task["providerUrl"], command, run["browserTargetId"])
+            result = BrowserResult.model_validate(observation | {"capability": body.capability, "callId": command["id"]})
+            return await apply_observation(ctx, task, run, result)
+    if run["pending"]:
         return await view(ctx, task, run)
     if not run["sessionId"]:
         await save_run(ctx, run, sessionId=await start_h_session(task_id))
@@ -356,6 +394,12 @@ async def result(db: Tx, owner: Viewer, task_id: UUID, body: BrowserResult):
     ctx = AgentContext(db, owner)
     task, run = await run_for(ctx, task_id, lock=True)
     authorize(run, body.capability)
+    if run["browserMode"] != "extension":
+        raise ApiError(409, "browser_mode", "The in-app browser handles this task.")
+    return await apply_observation(ctx, task, run, body)
+
+
+async def apply_observation(ctx, task, run, body):
     pending = run["pending"]
     if body.callId in run["answered"]:
         return await view(ctx, task, run)

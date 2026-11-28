@@ -13,6 +13,10 @@ export default function ExtensionPrivacy() {
       <p>You enter passwords and security codes directly on the provider’s website. The extension does not request access to browsing history or read authentication cookies or form-field values.</p>
     </section>
     <section className="page-stack">
+      <h2>In-app browser</h2>
+      <p>When Untangle opens an in-app browser, Browserbase hosts an isolated browser for the task and provides the interactive view. You can enter sign-in details directly on the provider’s page in that browser. Untangle does not request the contents of login fields and asks Browserbase to disable session recording and logging. Untangle closes the browser at the end of the task. Each new task starts in a fresh browser session.</p>
+    </section>
+    <section className="page-stack">
       <h2>How the information is used</h2>
       <p>Untangle’s FastAPI backend on Render sends redacted page details to H Company to guide the cancellation and help check its outcome. Untangle stores the task history and verified outcome in PostgreSQL on Supabase so you can see them in your account. Vercel serves the dashboard and routes its requests to the backend. Clerk handles account sign-in.</p>
       <p>Chrome temporarily stores browser task information while the extension is running. Untangle requests deletion of the H agent session 60 minutes after it finishes.</p>
