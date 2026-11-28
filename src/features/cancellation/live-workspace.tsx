@@ -16,6 +16,46 @@ const statusLabels = {
   completed: "Verified", failed: "Could not verify", cancelled: "Stopped",
 };
 const reuseKey = (taskId: string) => "untangle.reuse-provider-tab." + taskId;
+const phases: Record<string, string> = {
+  finding_subscription: "Finding subscription", subscription_found: "Subscription found",
+  checking_cancellation: "Checking cancellation options", waiting_for_customer: "Waiting for customer",
+  verification: "Verification in progress",
+};
+const manualMessages: Record<string, string> = {
+  AUTH_REQUIRED: "Finish signing in or complete the security check in the live browser.",
+  UNSAFE_EXTERNAL_PAGE: "The browser is outside the provider site. Finish any sign-in, then return to billing.",
+  NO_CANCELLATION_PATH_FOUND: "The agent could not find a new path. Open the subscription or cancellation settings in the live browser.",
+  MANUAL_ONLY_STEP: "Follow the latest instruction in Agent activity.",
+  UNKNOWN_PAGE_STATE: "Check the page in the live browser, then continue.",
+};
+
+function AccountDiscovered({ task, item }: { task: LiveTask; item: Subscription }) {
+  const detail = task.discovery;
+  const field = (key: string) => detail?.fields[key]?.display;
+  const rows = [
+    ["Provider", detail?.provider || item.provider],
+    ["Plan", field("plan_name")],
+    ["Price", detail?.fields.price?.raw],
+    ["Billing frequency", field("billing_frequency")],
+    ["Next renewal", field("next_renewal")],
+    ["Subscription status", field("subscription_status")],
+    ["Auto-renewal", field("auto_renew")],
+    ["Cancellation terms", field("cancellation_terms")],
+  ] as const;
+  const outcome = task.status === "completed" ? {
+    immediate: "Cancelled", scheduled: "Cancellation scheduled", renewal_disabled: "Auto-renewal disabled", unverified: "Unknown",
+  }[task.outcome ?? "unverified"] : "Unknown";
+  return <section className="approval-card">
+    <h2>Account discovered</h2>
+    <dl className="discovery-details">{rows.map(([label, value], index) => <div key={label}>
+      <dt>{label}</dt>
+      <dd>{value || "Unknown"} <small>{value ? (index === 0 && !detail?.provider ? "Manually entered" : "Verified from provider page") : "Not yet confirmed"}</small></dd>
+    </div>)}
+    <div><dt>Cancellation status</dt><dd>{outcome} <small>{outcome === "Unknown" ? "Not yet confirmed" : "Verified from provider page"}</small></dd></div></dl>
+    {detail?.retention_offers.length ? <><h3>Retention offers shown</h3>
+      <ul>{detail.retention_offers.map(offer => <li key={offer.raw}>{offer.raw}</li>)}</ul></> : null}
+  </section>;
+}
 
 export function AccountCancellation({ item, requested, children }: {
   item: Subscription; requested: boolean; children: (launch: () => void) => ReactNode;
@@ -237,16 +277,17 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
       <section className="panel agent-panel local-cancellation" aria-label="Live cancellation">
       <div className="agent-header"><span className="soft-icon tone-violet"><Sparkles size={19} /></span>
         <div><h1 ref={header} tabIndex={-1}>Cancellation workspace</h1><p className="muted">{item.provider} · {connection}</p></div></div>
-      <div className="task-status"><strong role="status">{statusLabels[task.status]}</strong>
+      <div className="task-status"><strong role="status">{cloud && task.phase && !terminal ? phases[task.phase] || statusLabels[task.status] : statusLabels[task.status]}</strong>
         {!cloud && split === false && <span className="muted">Your provider is open in a separate Chrome tab.</span>}</div>
       {(task.status === "waiting_for_login" || task.status === "paused") && <section className="approval-card">
         <h2>{task.status === "paused" ? "You have control" : "Continue on the provider page"}</h2>
         <p>{task.status === "waiting_for_login" && cloud
-          ? "Complete the step shown in the live browser. Untangle will check the page before resuming."
+          ? manualMessages[task.blockedReason ?? ""] || "Complete the step shown in the live browser. Untangle will check the page before resuming."
           : "Complete any sign-in, security check or manual step directly with the provider. Resume when you’re ready."}</p>
         {task.status === "waiting_for_login" && <div className="agent-actions">
           <Button variant="primary" onClick={() => void control("ready")} disabled={pending}>{cloud ? "Check and continue" : "I’m ready"}</Button>
-          {cloud && <Button onClick={() => void control("open_billing")} disabled={pending}>Return to billing</Button>}
+          {cloud && (task.blockedReason === "UNSAFE_EXTERNAL_PAGE" || error.includes("Return to billing")) &&
+            <Button onClick={() => void control("open_billing")} disabled={pending}>Return to billing</Button>}
         </div>}
       </section>}
       {task.approval && <section className="approval-card"><h2><ShieldCheck size={18} /> Review cancellation</h2>
@@ -254,6 +295,7 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
         <Button variant="primary" onClick={() => void control("approve")} disabled={pending}>I confirmed on the provider site</Button>
       </section>}
       {error && <p role="alert" className="field-error">{error}</p>}
+      {cloud && <AccountDiscovered task={task} item={item} />}
       {!cloud && !connected && <label className="field">Extension ID<input value={id} onChange={event => setId(event.target.value.trim())} /></label>}
       <h2 className="timeline-title"><Activity size={17} /> Agent activity</h2>
       <ol className="agent-events" aria-live="polite">{[...task.events].reverse().map((event, index) =>
@@ -286,6 +328,7 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
       </section>}
     </div> : <>
       {task?.status === "completed" && <div className="completion" role="status"><CircleCheck size={22} /><div><strong>Provider confirmation verified</strong><p>{message}</p></div></div>}
+      {task?.discovery && <AccountDiscovered task={task} item={item} />}
       {task?.status === "failed" && <div className="panel approval-card">
         <p role="status">Cancellation could not be verified. Check your provider before starting another task.</p>
         {task.browserMode !== "cloud" && <Button onClick={() => void taskMessage(id, task, "close").catch(cause => setError(cause.message))}>Close provider tab</Button>}

@@ -1,6 +1,38 @@
 # Untangle AI
 
-Untangle AI tracks subscriptions, recurring spending, renewals and savings. The Next.js dashboard uses Clerk for sessions and calls a FastAPI backend backed by PostgreSQL. The original cancellation workspace uses a simulated provider and browser preview.
+Untangle AI helps people track recurring subscriptions, understand what they cost, and cancel them with guidance from an H Company agent.
+
+[Open Untangle](https://untangle-ai-three.vercel.app) · [Backend health](https://untangle-ai-api.onrender.com/api/v1/health) · [Live cancellation guide](docs/live-cancellation.md)
+
+## What’s built
+
+| Area | Features |
+| --- | --- |
+| Accounts | Public landing page, Clerk sign-up and sign-in, protected dashboard, and private account data. |
+| Subscriptions | Add, edit, delete, search and filter subscriptions. View provider details, pricing, billing dates, and renewal settings. |
+| Dashboard and savings | Recurring spending by currency and category, spending history, upcoming renewals, potential savings, and projected charges avoided after verified cancellations. |
+| Activity and settings | Subscription and cancellation history, display and currency preferences, and renewal reminder settings. |
+| Interactive demo | Seeded guest workspaces with separate data. Guests can manage sample subscriptions, try simulated cancellations, reset the demo, and exit. |
+| Live cancellation | Signed-in users can watch the provider’s site in Untangle, take over to sign in, and resume the agent. The agent guides navigation and the user makes the final cancellation click. |
+
+## How live cancellation works
+
+1. **Start a task.** Untangle opens the provider’s saved HTTPS billing URL in a fresh Browserbase session and shows the live browser next to the agent activity.
+2. **Guide the browser.** FastAPI starts an H Company Agents API session. H requests tools to read visible page evidence, scroll, highlight controls and navigate permitted links, menus and tabs. FastAPI checks each action against the latest observation. The workspace shows observed account details and retention terms separately from the saved subscription.
+3. **Hand over when needed.** The user signs in or completes a security check directly in the preview. **Check and continue** checks the page before resuming H. **Return to billing** reopens the saved billing URL in the same session.
+4. **Confirm and verify.** The user makes the final cancellation click. Untangle updates the subscription and savings forecast only when the provider shows a recognizable confirmation. It records unfamiliar outcomes as unverified.
+
+Production uses the in-app browser for new HTTPS tasks. Each task starts in a fresh browser session and may require provider sign-in. The repository includes a legacy Chrome extension mode for older tasks and local testing. [Browser setup and controls](docs/live-cancellation.md)
+
+## Stack and deployment
+
+| Layer | Technology |
+| --- | --- |
+| Web app | Next.js, TypeScript, Tailwind and shadcn/ui on Vercel |
+| Identity | Clerk |
+| API | FastAPI and Pydantic on Render |
+| Database | PostgreSQL on Supabase, with SQLAlchemy and Alembic |
+| Agent and browser | H Company Agents API for decisions and Browserbase for the interactive browser |
 
 ## Local setup
 
@@ -36,11 +68,13 @@ For Render, link the source repository and use the root `render.yaml` Blueprint.
 
 Supabase can supply PostgreSQL. Use a pooled runtime URL for `DATABASE_URL` and a direct or session-mode URL for `DIRECT_DATABASE_URL` when running Alembic. The migration role needs access to the private `untangle` schema. Keep this schema out of Supabase's Data API exposed schemas. [Supabase database connection modes](https://supabase.com/docs/guides/database/connecting-to-postgres)
 
+Configure `HAI_API_KEY`, `HAI_API_BASE_URL`, `BROWSERBASE_API_KEY` and `BROWSERBASE_PROJECT_ID` on the FastAPI service. Keep the API keys server-side. The health endpoint reports H and Browserbase connectivity and the active browser mode. [Live cancellation configuration](docs/live-cancellation.md)
+
 ## Data and authorization
 
 - A `User` maps one Clerk identity to an account workspace. New accounts start empty. Demo visitors each get an independently seeded workspace and an eight-hour signed, HttpOnly cookie. Reset reseeds that workspace. Exit deletes it. Expired namespaces are rejected and are cleaned up at demo creation or by running `python -m untangle.maintenance` from `backend`. Use `--seed-demo` for a temporary database fixture.
-- `Subscription` uses integer minor units for prices. `SubscriptionRevision` supplies recorded spending history. `ActivityEvent` and `UserSettings` hold audit events and preferences. Each financial total is scoped to one currency. Savings distinguish potential savings, simulated avoided charges, and confirmed real savings.
-- `CancellationTask`, `AgentEvent`, `AgentApproval` and `CancellationConfirmation` record both cancellation paths. `LiveBrowserRun` tracks the task grant, H session and pending tool call. The live path records a verified result after the user confirms on the provider site.
+- `Subscription` uses integer minor units for prices. `SubscriptionRevision` supplies recorded spending history. `ActivityEvent` and `UserSettings` hold audit events and preferences. Each financial total is scoped to one currency. Savings distinguish potential savings, simulated avoided charges, and forecasts based on verified provider confirmations.
+- `CancellationTask`, `AgentEvent`, `AgentApproval` and `CancellationConfirmation` record both cancellation paths. `LiveBrowserRun` tracks the task grant, H and browser sessions, and pending tool calls.
 - FastAPI derives the owner from the verified Clerk session or demo cookie. API bodies reject extra fields. The API applies request size limits, strict origin checks, signed webhook validation, and database-backed throttling on sensitive actions.
 
 ### Migrating an existing database
@@ -53,7 +87,7 @@ The API uses `{ data }` for successful JSON responses and `{ error: { code, mess
 
 | Routes | Purpose |
 | --- | --- |
-| `GET /health`, `GET /docs`, `GET /openapi.json` | Database readiness and OpenAPI. |
+| `GET /health`, `GET /docs`, `GET /openapi.json` | Database readiness, integration status, and API documentation. |
 | `GET /profile`, `GET /workspace` | Caller profile and dashboard bundle. The bundle accepts `subscription=<id>` for task and activity details. |
 | `GET, POST /subscriptions` | List and create owned subscriptions. List supports search, filtering, sorting and pagination. |
 | `GET, PATCH, DELETE /subscriptions/:id` | Read, edit or remove an owned subscription. |
@@ -62,7 +96,7 @@ The API uses `{ data }` for successful JSON responses and `{ error: { code, mess
 | `POST /tasks/cancel`, `GET /tasks/:id`, `GET /tasks/:id/events` | Start and read a simulation. |
 | `POST /tasks/:id/{pause,resume,approve,reject,login,exit}` | Control the simulation. Approval and rejection require `approvalId`. |
 | `POST /live-cancellations`, `GET /live-cancellations/subscriptions/:id` | Start or recover an authenticated live cancellation. |
-| `POST /live-cancellations/:id/{poll,result,control}` | Coordinate the agent, task-specific browser tab and customer controls. |
+| `GET /live-cancellations/:id/preview`, `POST /live-cancellations/:id/{poll,result,control}` | Serve the authorized preview and coordinate browser actions, sign-in checks, and user controls. |
 | `POST, DELETE /demo/session`, `POST /demo/session/exit`, `POST /demo/reset` | Open, exit and reset anonymous demos. |
 | `POST /webhooks/clerk` | Process signed identity lifecycle events. |
 
@@ -72,4 +106,15 @@ Run `npm run typecheck`, `npm run lint`, `npm test`, and `npm run build` from th
 
 Run `npx playwright install chromium` and `npm run test:e2e` from the root with the Python environment active. Playwright launches the local FastAPI and Next.js servers. Set `PLAYWRIGHT_API_EXTERNAL=1` to use an already-running API. Set `PLAYWRIGHT_USE_BUILD=1` to test an existing production build. The optional hosted Clerk browser test uses Clerk development keys and `CLERK_TEST_USER_EMAIL`.
 
-The backend lives in `backend/untangle`, migrations in `backend/alembic`, the frontend API adapters in `src/services`, and the UI in `src/features`. The [local Chrome integration guide](docs/live-cancellation.md) covers the H API configuration, extension installation, fixture demo, and deployment.
+The live deployment has been checked for connectivity to H and Browserbase. Backend integration tests and a local Chromium fixture covered the sign-in check, return to billing, safe navigation, and the manual final-click safeguard. A signed-in Grammarly cancellation remains unverified end to end.
+
+## Repository map
+
+| Path | Contents |
+| --- | --- |
+| [src/features](src/features) | Dashboard, subscriptions, savings, activity, settings, and cancellation UI |
+| [src/services](src/services) | Frontend API clients |
+| [backend/untangle](backend/untangle) | FastAPI routes, account access, analytics, agent prompts, and browser tools |
+| [backend/alembic](backend/alembic) | Database migrations |
+| [extension](extension) | Legacy Chrome extension and browser fixtures |
+| [docs](docs) | Integration, deployment, and Chrome Web Store guides |

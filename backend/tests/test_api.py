@@ -196,7 +196,10 @@ async def test_cloud_cancellation_needs_no_extension_and_keeps_manual_handoff(ap
         {"state": "auth"},
         {"state": "auth", "reason": "outside_provider"},
         {"state": "auth", "reason": "billing_redirect"},
-        {"state": "ok", "lines": ["Subscription settings"]},
+        {"state": "ok", "lines": ["Subscription settings"],
+         "observation_id": "11111111-1111-4111-8111-111111111111",
+         "page": {"origin": PRICE["website"], "path": "fixture-billing", "title": "Subscription settings"},
+         "facts": [{"label": "Plan", "value": "Starter"}, {"label": "Price", "value": "GBP 29.99"}]},
     ])
 
     async def create():
@@ -275,7 +278,11 @@ async def test_cloud_cancellation_needs_no_extension_and_keeps_manual_handoff(ap
     response = await client.post(path + "/control", headers=headers, json=grant | {"action": "open_billing"})
     assert result(response, 200)["status"] == "waiting_for_login" and not answered
     response = await client.post(path + "/control", headers=headers, json=ready)
-    assert result(response, 200)["status"] == "running"
+    resumed = result(response, 200)
+    assert resumed["status"] == "running"
+    assert resumed["discovery"]["fields"]["plan_name"]["display"] == "Starter"
+    assert resumed["discovery"]["fields"]["price"]["raw"] == "GBP 29.99"
+    assert result(await client.get(API + "/subscriptions/" + item["id"], headers=headers), 200)["amount"] == item["amount"]
     assert answered[0]["result"]["lines"] == ["Subscription settings"]
     assert [command["tool"] for command in operated if command][-3:] == ["observe_page", "open_billing", "observe_page"]
     approval = (await poll())["approval"]

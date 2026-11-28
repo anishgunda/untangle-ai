@@ -111,6 +111,10 @@ tbody small { font-weight: 450; color: var(--muted); }
 .in-app-browser iframe { display: block; width: 100%; height: clamp(420px, 70dvh, 850px); border: 0; background: white; }
 .in-app-browser iframe[inert] { pointer-events: none; }
 .in-app-browser-empty { min-height: 300px; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 16px; }
+.discovery-details { display: grid; gap: 8px; margin: 0; }
+.discovery-details > div { display: grid; grid-template-columns: minmax(80px, 1fr) minmax(0, 1.4fr); gap: 8px; }
+.discovery-details dd { margin: 0; overflow-wrap: anywhere; }
+.discovery-details small { display: block; color: var(--muted); }
 .local-cancellation .agent-actions, .local-cancellation .task-status { flex-wrap: wrap; }
 body:has(.local-cancellation) .sidebar, body:has(.local-cancellation) .desktop-collapse { display: none; }
 body:has(.local-cancellation) .app-content { margin-left: 0; }

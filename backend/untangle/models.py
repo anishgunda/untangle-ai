@@ -164,6 +164,8 @@ LiveBrowserRun = Table(
     Column("browserMode", String(16), nullable=False, server_default=text("'extension'")),
     Column("browserSessionId", String(80)),
     Column("browserTargetId", String(80)),
+    Column("pageContext", JSONB),
+    Column("discovery", JSONB),
     Column("pending", JSONB),
     Column("answered", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
     Column("outcome", String(24)),

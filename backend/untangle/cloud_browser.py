@@ -1,6 +1,8 @@
 """Private Browserbase sessions and narrowly scoped Chromium actions."""
 import asyncio
+import hashlib
 import json
+import re
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -159,11 +161,27 @@ async def operate_browser(browser_id, url, command=None, target_id=None):
                 return {"state": "stale"}
             if provider_origin(frame["url"]) != provider_origin(url):
                 current = urlsplit(frame["url"])
-                if (provider_origin(url) == "https://account.grammarly.com" and
-                        provider_origin(frame["url"]) == "https://app.grammarly.com" and
-                        current.path.rstrip("/") in ("", "/docs")):
+                expected = urlsplit(url).hostname or ""
+                family = re.sub(r"^(?:www|account|billing|app)\.", "", expected)
+                host = current.hostname or ""
+                same_family = "." in family and (host == family or host.endswith("." + family))
+                auth_path = re.search(r"(?:^|/)(?:login|sign[-_]?in|auth|oauth2?|authorize|sso|challenge)(?:[./_-]|$)", current.path, re.I)
+                identity_host = host in {"accounts.google.com", "login.microsoftonline.com", "appleid.apple.com"}
+                if current.scheme == "https" and identity_host:
+                    history = await cdp.command("Page.getNavigationHistory", session=attached)
+                    entries = history.get("entries", [])[:history.get("currentIndex", 0) + 1]
+                    approved = provider_origin(url)
+                    if any(provider_origin(entry.get(key, "")) == approved
+                           for entry in entries[-3:] for key in ("url", "userTypedURL")):
+                        return {"state": "auth", "reason": "auth_redirect"}
+                if current.scheme == "https" and same_family and auth_path:
+                    return {"state": "auth", "reason": "auth_redirect"}
+                if current.scheme == "https" and same_family:
                     return {"state": "auth", "reason": "billing_redirect"}
                 return {"state": "auth", "reason": "outside_provider"}
+            path_key = hashlib.sha256(frame["url"].encode()).hexdigest()
+            if command.get("expectedPath") is not None and command["expectedPath"] != path_key:
+                return {"state": "stale"}
             world = await cdp.command("Page.createIsolatedWorld", {
                 "frameId": frame["id"], "worldName": "untangle-provider",
             }, attached)
@@ -174,6 +192,8 @@ async def operate_browser(browser_id, url, command=None, target_id=None):
                 "returnByValue": True,
             }, attached)
             value = answer.get("result", {}).get("value")
+            if isinstance(value, dict) and isinstance(value.get("page"), dict):
+                value["page"]["path"] = path_key
             if isinstance(value, dict) and (destination := value.pop("nextUrl", None)):
                 candidate = urlsplit(destination)
                 if (command["tool"] != "click_element" or provider_origin(destination) != provider_origin(url)

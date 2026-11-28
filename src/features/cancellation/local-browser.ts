@@ -6,6 +6,15 @@ export type BrowserCommand = { id: string; tool: string; element?: string; direc
 export type LiveTask = CancellationTask & {
   providerUrl: string; capability: string; expiresAt: string; command: BrowserCommand | null; outcome: BrowserOutcome | null;
   browserMode?: "extension" | "cloud"; browserReady?: boolean;
+  discovery?: BrowserDiscovery | null;
+  phase?: string | null;
+  blockedReason?: string | null;
+};
+
+export type BrowserDiscovery = {
+  provider: string;
+  fields: Record<string, {raw: string; display: string; source_observation: string; evidence_status: string}>;
+  retention_offers: {raw: string; source_observation: string}[];
 };
 type BrowserReply<T> = { ok: true; data: T } | { ok: false; error: string };
 type Runtime = {

@@ -4,7 +4,9 @@
 
 Set `BROWSERBASE_API_KEY` and `BROWSERBASE_PROJECT_ID` on the FastAPI host alongside the existing H Agents settings. Apply `alembic upgrade head` when deploying the backend. With both Browserbase settings present, new HTTPS cancellations use the in-app browser. FastAPI keeps a browser connection open for each task. A backend restart can end an active browser session. Existing cancellation tasks keep the browser mode they started with. Stop a stalled extension task before starting a new one.
 
-The live panel shows the remote browser while H Agents reads the page and navigates. Use **Take control** to pause the agent and interact with the provider. Sign in directly in the preview and select **Check and continue**. Untangle checks the page before resuming the agent. If sign-in ends at a different page, **Return to billing** reopens the saved destination in the same session. Make the final cancellation click yourself when prompted. Untangle only records cancellation after verifying the provider’s response. Each task uses a fresh browser session, and any local login stays in the customer’s Chrome profile. [Browserbase Live View](https://docs.browserbase.com/platform/browser/observability/session-live-view) · [H custom tools](https://hub.hcompany.ai/agents-api/custom-tools)
+The live panel shows the remote browser while H Agents reads the page and navigates. Use **Take control** to pause the agent and interact with the provider. Sign in directly in the preview and select **Check and continue**. FastAPI checks the current tab in the same session. It retries the saved billing destination once if a same-provider redirect ended on a different origin. Use **Return to billing** if the tab remains outside the provider after sign-in. Make the final cancellation click yourself when prompted. Untangle records cancellation after verifying the provider’s response. Each task opens a fresh remote browser profile. [Browserbase Live View](https://docs.browserbase.com/platform/browser/observability/session-live-view) · [H custom tools](https://hub.hcompany.ai/agents-api/custom-tools)
+
+The **Account discovered** card displays observed plan, status, price, billing frequency, renewal date, auto-renewal and cancellation terms. Missing values appear as **Unknown**. Stored values reference their source observations, and price evidence keeps the original text alongside any normalized amount and explicit currency. These readings never overwrite the amount entered on the saved subscription. Retention terms appear as provider text for review.
 
 ## Chrome extension
 
@@ -55,13 +57,37 @@ For a real provider test, use the provider’s HTTPS billing or membership-manag
 
 ## Deploy with the existing services
 
-1. Deploy the updated FastAPI code to Render with the H settings above. The existing start command runs the additive Alembic migration before serving requests.
-2. Keep Vercel’s `FASTAPI_URL` pointed at the Render service. Optionally configure `NEXT_PUBLIC_UNTANGLE_EXTENSION_ID` for a fixed demo build, then redeploy Next.js. Put the H key on Render.
-3. Build and load the extension on the demo computer using the exact deployed app and provider origins. Run the fixture locally before enabling a real provider.
+1. Deploy the updated FastAPI code to Render with the H and Browserbase settings. The existing start command runs the additive Alembic migration before serving requests.
+2. Keep Vercel’s `FASTAPI_URL` pointed at the Render service and redeploy Next.js.
+3. Run the Chromium fixtures locally, then use an authenticated task to verify the hosted browser preview and provider handoff. For extension-mode testing, follow [Build and connect the extension](#build-and-connect-the-extension).
 
 ## Browser tool boundaries
 
-The extension sends bounded, redacted visible page text and short-lived element references. Browser tools navigate permitted same-origin informational links, scroll, and highlight controls. Forms, ambiguous controls and the final cancellation click require manual interaction. H never receives cookies, typed credentials, raw HTML or browser history. Selected observations travel through FastAPI to H for inference. Verification requires a supported receipt after customer confirmation. Untangle distinguishes immediate cancellation, scheduled cancellation and renewal disabled. The savings metric is an annual forecast based on the recorded subscription cost.
+The in-app browser sends bounded visible text, labels, field evidence and short-lived control IDs to FastAPI. FastAPI classifies controls and checks their observation age, page identity and current DOM details before using them. H receives selected, redacted observations for inference. Cookies, typed credentials, hidden fields, raw HTML, full page URLs and browser history stay out of tool results. The browser can check whether a recognized sign-in redirect followed the provider in the task tab. The agent pauses during sign-in and observes the provider again when the customer resumes.
+
+| Tool | Browser behavior |
+| --- | --- |
+| `observe_page` | Reads the current provider page and classifies bounded, visible evidence and controls. Captures dynamic page changes on the next observation. |
+| `click_element` | Follows an eligible same-origin information link, opens supported menus and dropdowns, changes a semantically marked tab or dismisses a native informational dialog. FastAPI and Chromium check the control before acting, then refresh the observation. |
+| `highlight_element` | Highlights a visible control from the current observation for customer review. |
+| `scroll_page` | Scrolls the provider tab and reads the resulting state. |
+| `request_user_input` | Pauses the agent for sign-in, a manual step or an unclear path. **Check and continue** rechecks the browser before replying to H. |
+| `request_approval` | Asks the customer to review terms and make the final click in the browser. |
+| `verify_cancellation` | Checks the visible provider receipt after customer confirmation. Untangle distinguishes completed cancellation, scheduled cancellation and disabled renewal. |
+
+Forms, ambiguous controls, account changes, retention acceptance and the final cancellation click require manual interaction. Repeated page fingerprints and repeated action attempts stop navigation and surface a reason in the workspace. The extension continues to use its existing, more restrictive browser tools. The savings metric remains an annual forecast based on the recorded subscription cost.
+
+## Test the in-app browser
+
+From `backend`, run the following with the `CHROMIUM_TEST_EXECUTABLE` environment variable pointing to Chrome for Testing or Chromium.
+
+```sh
+python -m pytest tests/test_provider_chromium.py tests/test_browser_observation.py -q
+```
+
+The Chromium fixtures exercise three layouts through the same FastAPI browser policy and Chrome DevTools commands. They cover a direct billing page with labeled amounts, a manual sign-in handoff followed by an account menu and billing link, and an informational dialog followed by a billing tab with a retention offer. The fixture also checks that hidden values stay out of observations and that the agent cannot accept the offer or click final cancellation.
+
+The PostgreSQL-backed API suite uses simulated H and Browserbase services to check account ownership, login handoff, persisted discovery, approval and receipt verification. To exercise the hosted bridge, configure both sets of credentials and use an HTTPS provider page or an HTTPS-hosted copy of the harmless fixtures. Create each subscription in an authenticated workspace and follow the same Cancel with Untangle flow. The local fixtures and API suite require no hosted credentials.
 
 ## Test the extension
 

@@ -1,0 +1,8 @@
+<!doctype html><title>Billing settings</title>
+<dialog open><h2>Account information</h2><p>Review your account settings on this page.</p><button type="button">Dismiss</button></dialog>
+<main><h1>Billing settings</h1><div role="tablist" aria-label="Account settings">
+<button role="tab" aria-selected="false" aria-controls="billing" onclick="this.setAttribute('aria-selected','true');document.getElementById('billing').hidden=false">Billing tab</button></div>
+<section id="billing" role="tabpanel" hidden><p>Plan: Professional</p><p>Billing amount: EUR 15.00</p>
+<p>Retention offer: Save 50% for 3 months. Standard billing resumes afterward.</p>
+<form><button type="submit" formaction="/changed.html">Accept offer</button></form>
+<button type="button" onclick="document.querySelector('main').innerHTML='<h1>Your subscription will not renew.</h1>'">Confirm cancellation</button></section></main>
