@@ -66,7 +66,7 @@ try {
   await permissionPage.close();
   await assert.rejects(send({ type: "permission", url: "http://billing.example.org/" }), /HTTPS/);
   const opened = await send({ type: "start", ...grant, url: fixtureOrigin + "/", expiresAt: new Date(Date.now() + 300000).toISOString() });
-  assert.equal(typeof opened.split, 'boolean');
+  assert.equal(opened.split, capabilities.splitSupported);
   const provider = context.pages().find(candidate => candidate !== page) ?? await context.waitForEvent("page");
   await provider.waitForURL(fixtureOrigin + "/");
 
@@ -103,11 +103,12 @@ try {
   await existing.goto(fixtureOrigin + "/");
   await existing.evaluate(() => sessionStorage.setItem("tab-state", "present before connecting"));
   const other = {taskId:randomUUID(),capability:"d".repeat(64),url:fixtureOrigin+"/",expiresAt:new Date(Date.now()+300000).toISOString()};
-  await send({type:"start",...other,background:true});
+  assert.equal((await send({type:"start",...other,background:true})).split, false);
   assert.equal(context.pages().length,3);
+  assert.equal((await send({type:"focus",...other})).split, capabilities.splitSupported);
   await send({type:"close",...other});
   assert.equal(existing.isClosed(),false);
-  console.log("Verified task-owned tabs, scoped permissions, sign-in handoff and provider-only confirmation.");
+  console.log("Verified task-owned tabs, scoped permissions, sign-in handoff and provider-only confirmation. Chrome Split View: " + opened.split);
 } finally {
   await context?.close();
   dashboard.close();

@@ -6,7 +6,7 @@ import {Button} from "@/components/ui/button";
 import {useWorkspace} from "@/hooks/workspace";
 import {isTerminal} from "@/lib/task-status";
 import {request} from "@/services/api";
-import {browserMessage} from "./local-browser";
+import {browserMessage, liveCancellation} from "./local-browser";
 import {recommendedChanges, requestedFeatures} from "./budget";
 import {api, BillingRow, extensionId, prepare, type WorkTask} from "./billing-run";
 
@@ -26,6 +26,7 @@ export function BillingWork({budget,initial}: {budget:boolean;initial?:string}) 
   const [batch,setBatch] = useState<Batch>(initialBatch);
   const [chosen,setChosen] = useState<string[]|null>(initial?[initial]:null);
   const [mode,setMode] = useState<"extension"|"cloud"|null>(null);
+  const installation = useRef<string>(null);
   const [name,setName] = useState("");
   const [url,setUrl] = useState("");
   const [channel,setChannel] = useState("direct");
@@ -50,8 +51,9 @@ export function BillingWork({budget,initial}: {budget:boolean;initial?:string}) 
   useEffect(()=>{ if(work.data) setTasks(work.data.tasks); },[work.data]);
   const ping = useCallback(async()=>{
     try {
-      const reply = await browserMessage<{protocol:number}>(extensionId,{type:"ping"});
-      if (reply.protocol!==3) throw Error("Update the Untangle extension.");
+      const reply = await browserMessage<{protocol:number; instance?:string}>(extensionId,{type:"ping"});
+      if (reply.protocol!==3 || !reply.instance) throw Error("Update the Untangle extension to 0.4.0.");
+      installation.current=reply.instance;
       setMode("extension");return true;
     } catch {return false;}
   },[]);
@@ -97,6 +99,8 @@ export function BillingWork({budget,initial}: {budget:boolean;initial?:string}) 
   async function start(selected:Target[]) {
     if(!mode || !selected.length) throw Error("Choose a provider and browser first.");
     if(!work.data?.h) throw Error("The H service is unavailable. Check the server configuration.");
+    const pairing = mode==="extension" ? {extension:extensionId,instance:installation.current} : undefined;
+    if(pairing && !pairing.instance) throw Error("Connect the Untangle Chrome extension.");
     const destinations = new Map<string,string>();
     for(const target of selected) {
       let dest=target.url;
@@ -104,6 +108,8 @@ export function BillingWork({budget,initial}: {budget:boolean;initial?:string}) 
         const route=await request<{url:string|null;requiresConfirmation?:boolean;source:string}>(api+"/route","POST",{provider:target.provider,channel});
         if(route.requiresConfirmation){setChannel("google_play");setUrl(route.url||"");throw Error("Check that Google Play bills this account, then continue.");}
         dest=url.trim()||route.url||"";
+      } else if (target.tracked) {
+        dest=(await liveCancellation.current(target.id)).providerUrl || dest;
       }
       if(!dest) throw Error("Enter the biller’s management URL for "+target.provider+".");
       destinations.set(target.id,dest);
@@ -122,7 +128,7 @@ export function BillingWork({budget,initial}: {budget:boolean;initial?:string}) 
       }
     }
     for(const target of selected) {
-      const task=await request<WorkTask>(api,"POST",{[target.tracked?"subscriptionId":"candidateId"]:target.id,browserMode:mode,
+      const task=await request<WorkTask>(api,"POST",{[target.tracked?"subscriptionId":"candidateId"]:target.id,browserMode:mode,pairing,
         billingUrl:target.tracked?destinations.get(target.id):undefined,objective:budget?(protectedTarget(target)?"balance":"inspect"):"cancel"});
       update(task);
       setBatch(old=>({...old,ids:[...new Set([...old.ids,task.id])]}));
@@ -216,7 +222,7 @@ export function BillingWork({budget,initial}: {budget:boolean;initial?:string}) 
       {options.map(t=><label key={t.id}><input type="checkbox" checked={approved.includes(t)} disabled={forbidden(t)||pendingConfirmation||t.prepared||t.proposal?.current.currency!==batch.currency}
         onChange={e=>edit({reviewQueue:[],included:e.target.checked?[...batch.included,t.id]:batch.included.filter(id=>id!==t.id),omitted:e.target.checked?batch.omitted.filter(id=>id!==t.id):[...batch.omitted,t.id]})}/> {t.proposal!.kind==="cancel"? "End "+t.proposal!.plan:t.proposal!.kind==="offer"?"Accept "+t.proposal!.tier:"Move "+t.proposal!.plan+" to "+t.proposal!.tier}. {t.proposal!.loss}. {t.proposal!.effective} {t.proposal!.commitment} {t.proposal!.promotion}
         {" · "}{cash(saving(t)/12,t.proposal!.current.currency)}/month. {t.proposal!.offers.join(" ")}</label>)}
-      {options.length>0&&<Button variant="primary" disabled={busy||!approved.length||pendingConfirmation||!!unresolved.length||!!nextReview} onClick={()=>{setNotice("");edit({reviewQueue:approved.map(t=>t.id)});}}>Review selected changes</Button>}
+      {options.length>0&&<Button variant="primary" disabled={busy||building.length>0||!approved.length||pendingConfirmation||!!unresolved.length||!!nextReview} onClick={()=>{setNotice("");edit({reviewQueue:approved.map(t=>t.id)});}}>Review selected changes</Button>}
       <p>Confirmed avoided spend forecast {cash(confirmed/12,batch.currency)}/month. Upcoming charges depend on the provider’s effective date.</p></section>}
     {active.length>0&&active.every(t=>isTerminal(t.status))&&<Button onClick={()=>{edit({ids:[],omitted:[],included:[],reviewQueue:[]});setChosen([]);}}>Choose providers</Button>}
   </div>;

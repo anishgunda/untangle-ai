@@ -11,6 +11,7 @@ declare const chrome: {
     query(options: { windowId: number; url: string }): Promise<ChromeTab[]>;
     get(id: number): Promise<ChromeTab>;
     remove(id: number): Promise<void>;
+    move(id: number, options: {index: number}): Promise<ChromeTab>;
     update(id: number, options: { active?: boolean; url?: string }): Promise<ChromeTab>;
     onRemoved: { addListener(handler: (id: number) => void): void };
   };
@@ -19,7 +20,7 @@ declare const chrome: {
   scripting: { executeScript<Args extends unknown[], Result>(options: {
     target: { tabId: number }; func: (...args: Args) => Result; args: Args;
   }): Promise<{ result?: Awaited<Result> }[]> };
-  storage: { session: {
+  storage: { local: { get(key: string): Promise<Record<string, unknown>>; set(data: Record<string, unknown>): Promise<void> }; session: {
     get(key?: string): Promise<Record<string, unknown>>; set(data: Record<string, unknown>): Promise<void>;
     remove(key: string): Promise<void>;
   } };

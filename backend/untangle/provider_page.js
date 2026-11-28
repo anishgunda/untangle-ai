@@ -58,9 +58,9 @@ async function inspectProvider(origin, command) {
         if (!next) return null;
         const text = label(node);
         const infoLink = /(?:^|\/)(?:cancellation|renewal)[-_/](?:options|settings|terms|policy|details|overview|help)\/?$/i.test(next.pathname) &&
-            /^cancel subscription$/i.test(text);
+            /^(?:cancel subscription|cancellation options|cancellation settings|renewal settings)$/i.test(text);
         if (next.origin !== origin || next.username || next.password || next.search || next.hash || next.pathname.length > 240 ||
-            !/\b(manage|membership|subscription|billing|help|settings|benefits|account|prime|cancellation|renewal)\b/i.test(text) ||
+            !/\b(manage|membership|subscription|billing|help|settings|benefits|account|prime|cancellation|renewal|plans?)\b/i.test(text) ||
             /\b(?:cancel|confirm|end|disable|off|change|order|buy|accept|agree|remove|delete|logout|sign.out|checkout|payment|renew|purchase|pause|resume)\b/i.test((infoLink ? "" : text) + " " + next.pathname.replaceAll("_", "-")))
             return null;
         const loopbackFixture = ["127.0.0.1", "localhost"].includes(next.hostname);

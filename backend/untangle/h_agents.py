@@ -357,6 +357,11 @@ async def start_h_session(task_id, objective="cancel") -> str:
                 "Protect existing access unless the customer approves a fully described loss. For a limited offer read its duration and the regular price afterwards. "
                 "Use request_approval when an evidenced change and its terms are visible. Never accept an offer or submit a change.")
         agent["instructions"] = ("This is a read-only billing inspection for a spending proposal. Discover the most suitable evidenced lower tier or cancellation terms and retention offers. Use the browser safety rules below. The inspection objective takes priority over any default cancellation goal. " + INSTRUCTIONS)
+    elif objective == "balance":
+        goal = "Observe the current subscription price, currency, and billing interval. This service is protected and must remain unchanged."
+        agent["instructions"] = ("Use observe_page first. If the billing details are absent, follow a safe billing link and use the returned observation. "
+                                 "This is a read-only inspection. Never request a change, cancellation, or offer. "
+                                 "Stop once the current price, currency and billing interval are visible. " + INSTRUCTIONS)
     result = await h_request("POST", "sessions", {
         "agent": agent, "messages": goal,
         "max_steps": 45, "max_time_s": 720, "queue": False, "delete_after_min": 60,

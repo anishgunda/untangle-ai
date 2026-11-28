@@ -6,6 +6,7 @@ export type BrowserCommand = { id: string; tool: string; element?: string; direc
 export type LiveTask = CancellationTask & {
   providerUrl: string; capability: string; expiresAt: string; command: BrowserCommand | null; outcome: BrowserOutcome | null;
   browserMode?: "extension" | "cloud"; browserReady?: boolean;
+  paired?: boolean;
   discovery?: BrowserDiscovery | null;
   phase?: string | null;
   blockedReason?: string | null;
@@ -49,6 +50,7 @@ export const liveCancellation = {
     request<LiveAvailability>(path + "/subscriptions/" + encodeURIComponent(subscription), "GET", undefined, signal),
   start: (subscriptionId: string) => request<LiveTask>(path, "POST", { subscriptionId }),
   preview: (task: LiveTask, signal?: AbortSignal) => request<{ url: string }>(taskPath(task, "preview"), "GET", undefined, signal),
+  pair: (task: LiveTask) => request<{ticket: string; workspace: string}>(taskPath(task, "pair"), "POST", {capability: task.capability}),
   poll: (task: LiveTask, signal?: AbortSignal) => request<LiveTask>(taskPath(task, "poll"), "POST", { capability: task.capability }, signal),
   result: (task: LiveTask, command: BrowserCommand, observation: object, signal?: AbortSignal) =>
     request<LiveTask>(taskPath(task, "result"), "POST", { ...observation, capability: task.capability, callId: command.id }, signal),

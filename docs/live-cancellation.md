@@ -24,7 +24,7 @@ In another terminal at the root, run `npm run dev`. Visit [the dashboard](http:/
 | Component | Settings |
 | --- | --- |
 | Next.js | `FASTAPI_URL`, `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`. Set `NEXT_PUBLIC_UNTANGLE_EXTENSION_ID` to the published Chrome extension ID and `NEXT_PUBLIC_UNTANGLE_EXTENSION_INSTALL_URL` to its listing before building. |
-| Extension | `UNTANGLE_APP_ORIGINS` is a comma-separated list of exact additional application origins at extension build time. Include the stable staging origin when building for staging. Packaged store builds accept HTTPS origins. |
+| Extension | Set `UNTANGLE_APP_ORIGINS` to the stable staging web origin and `UNTANGLE_EXTENSION_API_URL` to the matching staging Render service origin before running `npm run extension:build`. The extension connects directly to FastAPI for its authenticated task WebSocket. |
 | FastAPI and Clerk | `DATABASE_URL`, optional `DIRECT_DATABASE_URL` for migrations, `CLERK_ISSUER`, `CLERK_SECRET_KEY`, `APP_ORIGINS`, `CLERK_AUTHORIZED_PARTIES`. Both origin lists must include the staging frontend when running there. See the root README for demo and webhook settings. |
 | H Agents | `HAI_API_KEY`; optional `HAI_API_BASE_URL` and `HAI_MODEL`. The API starts a server-side agent, supplies observations and receives tool requests. |
 | Hosted fallback | Optional `BROWSERBASE_API_KEY` and `BROWSERBASE_PROJECT_ID`. The user selects **Continue without installing** when the hosted browser is available. Existing tasks retain their browser mode. |
@@ -34,7 +34,7 @@ In another terminal at the root, run `npm run dev`. Visit [the dashboard](http:/
 
 ## Customer flow
 
-From a tracked subscription choose **Cancel with Untangle**, or use **Cancel a subscription** on the dashboard. Choose the actual biller. If the service is unknown, provide the official billing URL. A candidate can exist without a known price or renewal date. Approve Chrome’s site permission when prompted. H reads bounded billing evidence from the task tab. Login and MFA stay in the provider page. Local readiness probes return one boolean. Local confirmation starts verification automatically when recognizable receipt wording appears.
+From a tracked subscription choose **Cancel with Untangle**, or use **Cancel a subscription** on the dashboard. Choose the actual biller. If the service is unknown, provide the official billing URL. A candidate can exist without a known price or renewal date. Approve Chrome’s site permission when prompted. On Chrome 155 or later, Untangle opens the provider beside the workspace in Split View when Chrome allows the pair. **Open provider tab** is available for separate tabs. H follows safe billing controls and highlights the final review action. Login, MFA and the final confirmation happen on the provider page. Local confirmation starts verification automatically when recognizable receipt wording appears.
 
 For a budget, choose **Lower my monthly spend**, enter the target, and describe services or features to keep. Check the protected services before inspecting. Each account has its own progress row. Proposals use annualized minor units within one currency and display monthly equivalents. A temporary offer’s recurring projection uses its post-offer rate. Missing prices, other currencies and a remaining target gap are shown separately. The customer can deselect changes. **Review selected changes** checks the latest price and terms before advancing through provider tabs one at a time. A provider receipt supports the confirmed forecast.
 

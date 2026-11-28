@@ -176,6 +176,29 @@ def test_unknown_provider_receipt_requires_an_explicit_outcome():
 
 
 @pytest.mark.asyncio
+async def test_paired_extension_requires_the_task_owner_and_uses_the_socket(api, monkeypatch):
+    client, prefix, _, _ = api
+    monkeypatch.setenv("HAI_API_KEY", "fixture-key")
+    settings.cache_clear()
+    owner = auth(prefix + "_paired") | {"Origin": ORIGIN}
+    other = auth(prefix + "_other") | {"Origin": ORIGIN}
+    item = result(await client.post(API + "/subscriptions", headers=owner, json=PRICE), 201)
+    base = API + "/live-cancellations"
+    task = result(await client.post(base, headers=owner, json={
+        "subscriptionId": item["id"], "browserMode": "extension",
+        "pairing": {"extension": "a" * 32, "instance": "1" * 64},
+    }), 200)
+    assert task["paired"] and task["command"] is None
+    path = base + "/" + task["id"]
+    grant = {"capability": task["capability"]}
+    assert (await client.post(path + "/pair", headers=other, json=grant)).status_code == 404
+    assert (await client.post(path + "/result", headers=owner,
+                              json=grant | {"callId": "untrusted", "state": "ok"})).status_code == 409
+    ticket = result(await client.post(path + "/pair", headers=owner, json=grant), 200)
+    assert len(ticket["ticket"]) == 64
+
+
+@pytest.mark.asyncio
 async def test_cloud_cancellation_needs_no_extension_and_keeps_manual_handoff(api, monkeypatch):
     from untangle import live_browser
 

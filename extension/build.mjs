@@ -23,6 +23,9 @@ function origins(list) {
   }))];
 }
 const apps = origins(store ? destinations.filter(value => value.startsWith("https://")) : destinations);
+const apiOrigin = process.env.UNTANGLE_EXTENSION_API_URL?.trim();
+const bridge = apiOrigin ? new URL("/ws/extension", origins([apiOrigin])[0]) : null;
+if (bridge) bridge.protocol = bridge.protocol === "https:" ? "wss:" : "ws:";
 const patterns = list => [...new Set(list.map(value => {
   const url = new URL(value);
   return url.protocol + "//" + url.hostname + "/*";
@@ -31,9 +34,10 @@ const output = store ? resolve(directory, "../.runtime/chrome-web-store/package"
 mkdirSync(output, { recursive: true });
 execFileSync(process.execPath, [require.resolve("typescript/bin/tsc"), "-p", resolve(directory, "tsconfig.json"), "--outDir", output], { stdio: "inherit" });
 writeFileSync(resolve(output, "page.js"), "export " + readFileSync(resolve(directory, "../backend/untangle/provider_page.js"), "utf8").trimStart());
-writeFileSync(resolve(output, "config.js"), "export const apps = " + JSON.stringify(apps) + ";\nexport const localFixture = " + !store + ";");
+writeFileSync(resolve(output, "config.js"), "export const apps = " + JSON.stringify(apps) +
+  ";\nexport const localFixture = " + !store + ";\nexport const bridgeUrl = " + JSON.stringify(bridge?.href || "") + ";");
 const manifest = {
-  manifest_version: 3, name: "Untangle AI", version: "0.3.0", description: "Connects Untangle to your provider tab.",
+  manifest_version: 3, name: "Untangle AI", version: "0.4.0", description: "Connects Untangle to your provider tab.",
   minimum_chrome_version: "106", incognito: "not_allowed",
   background: {service_worker: "worker.js", type: "module"},
   externally_connectable: {matches: patterns(apps)},

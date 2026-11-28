@@ -9,13 +9,13 @@ from pydantic import Field
 
 from .config import settings
 from .errors import ApiError
-from .live_browser import Viewer, router
+from .live_browser import GRAMMARLY, SPOTIFY, Viewer, router
 from .schemas import Input
 from .security import throttle
 
 PLAY = "https://play.google.com/store/account/subscriptions"
 SOURCE = "https://support.google.com/googleplay/answer/7018481"
-DIRECT = {"spotify": "https://www.spotify.com/account/", "grammarly": "https://account.grammarly.com/subscription"}
+DIRECT = {"spotify": SPOTIFY, "grammarly": GRAMMARLY}
 FIXTURES = {"video plus": "video", "design pro": "design", "music": "music", "cloud backups": "backups"}
 
 

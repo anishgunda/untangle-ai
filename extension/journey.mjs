@@ -7,6 +7,7 @@ import {chromium} from "playwright";
 
 const app = "http://localhost:3000";
 const fixture = "http://127.0.0.1:4173";
+const direct = process.argv.includes("--cancel");
 const directory=resolve(".runtime","journey-"+randomUUID());
 const ext=resolve(directory,"extension");
 await mkdir(directory,{recursive:true});
@@ -31,6 +32,24 @@ try {
     await route.continue({headers:{...route.request().headers(),authorization:"Bearer "+token}});
   });
   await page.reload();
+  if (direct) {
+    await page.getByRole("link", {name:"Cancel a subscription"}).click();
+    await page.getByRole("textbox", {name:"Provider name"}).fill("Video Plus");
+    await page.getByLabel("Billed by").selectOption("fixture");
+    const started = Date.now();
+    await page.getByRole("button", {name:"Start cancellation"}).click();
+    await page.getByText("Provider is open in Chrome Split View").waitFor();
+    const review = page.getByText("Review the provider’s terms and make the final click on its page.");
+    await review.waitFor();
+    const provider = context.pages().find(p=>p.url().startsWith(fixture+"/video/"));
+    assert.ok(provider, "Expected a task-owned provider tab");
+    assert.match(provider.url(), /\/video\/membership$/);
+    const ready = Date.now();
+    await provider.getByRole("button", {name:"Confirm cancellation"}).click();
+    await page.getByRole("status").filter({hasText:"Cancellation scheduled"}).waitFor();
+    console.log(JSON.stringify({mode:"cancel", secondsToReview:(ready-started)/1000, secondsToVerified:(Date.now()-started)/1000, providerClicks:1}));
+    process.exitCode = 0;
+  } else {
   await page.getByRole("link",{name:"Lower my monthly spend"}).click();
   await page.getByPlaceholder("Keep my music and cloud backups").fill("Keep my music and cloud backups");
   await page.getByRole("button",{name:"Use four controlled fixture accounts"}).click();
@@ -46,18 +65,18 @@ try {
       break;
     }
     const statuses=await page.getByRole("status").allTextContents();
-    const alerts=await page.getByRole("alert").allTextContents();
+    const alerts=await page.locator("#main-content").getByRole("alert").allTextContents();
     const summary=JSON.stringify([statuses,alerts]);
     if(previous!==summary){console.log(summary);previous=summary;}
     if(alerts.some(a=>a.trim())||statuses.includes("Needs verification")) throw Error("Fixture journey stopped: "+summary);
     const review=page.getByRole("button",{name:"Review selected changes"});
-    if(!reviews && await review.isVisible()&&await review.isEnabled()&&text.includes("£58.00 projected")&&text.includes("Lose team sharing")){
+    if(!reviews && await review.isVisible()&&await review.isEnabled()&&text.includes("£82.00 observed")&&text.includes("£58.00 projected")&&text.includes("Lose team sharing")){
       await review.click();reviews++;
     }
-    const open=page.getByRole("button",{name:"Open provider tab"});
-    if(reviews && await open.isVisible()){
-      const row=open.locator("..");
-      const label=await row.innerText();
+    const reviewText=page.getByText("Review the provider’s terms and make the final click on its page.");
+    if(reviews && await reviewText.isVisible()){
+      const row=reviewText.locator("xpath=ancestor::section[1]");
+      const label=await row.locator("header").innerText();
       const service=label.includes("Design Pro")?"design":"video";
       const owned=context.pages().find(p=>p.url().startsWith(fixture+"/"+service+"/"));
       assert.ok(owned,"Expected a task-owned fixture tab");
@@ -66,5 +85,6 @@ try {
     }
     if(i===419)throw Error("Timed out waiting for both verified changes.");
     await page.waitForTimeout(1000);
+  }
   }
 } finally {await context.close();}
