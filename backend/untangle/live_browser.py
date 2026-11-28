@@ -13,13 +13,14 @@ from sqlalchemy import insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .agent import APPROVAL_TYPE, TERMINAL, AgentContext, active_task, approval_scope, owned_task, task_scope, task_view
-from .cloud_browser import create_browser, operate_browser, preview_url, release_browser
+from .cloud_browser import create_browser, operate_browser, preview_url, provider_origin, release_browser
 from .browser_observation import ControlEvidence, FieldEvidence, Page, SAFE_ACTIONS, classify, discover, fingerprint, fresh
 from .config import settings
 from .db import session
 from .errors import ApiError, missing
 from .h_agents import h_request, start_h_session
 from .models import AgentApproval, AgentEvent, CancellationConfirmation, CancellationTask, LiveBrowserRun, Subscription
+from .provider_routes import cacheable_url, get_cached_cancel_url, invalidate_cached_cancel_url, public_route, save_cached_cancel_url, scoped_url
 from .records import audit, get_subscription, plan_filter, revision
 from .schemas import Envelope, Input
 from .security import Owner, iso, now, owner_for, throttle
@@ -105,7 +106,7 @@ class Element(Input):
 class BrowserResult(Grant):
     callId: str = Field(max_length=150)
     state: Literal["ok", "blocked", "auth", "stale", "error"]
-    reason: Literal["outside_provider", "billing_redirect", "auth_redirect"] | None = None
+    reason: Literal["outside_provider", "billing_redirect", "auth_redirect", "unsafe_url", "repeated_url"] | None = None
     page: Page | None = None
     observation_id: str | None = Field(default=None, pattern=r"^[a-f0-9-]{36}$")
     controls: list[ControlEvidence] = Field(default_factory=list, max_length=24)
@@ -117,14 +118,17 @@ class BrowserResult(Grant):
 
     def observation(self) -> dict:
         if self.state != "ok":
-            return {"state": self.state}
+            return {"state": self.state, **({"reason": self.reason} if self.reason else {}),
+                    **({"navigation_state": authentication_state(self.reason)} if self.state == "auth" else {})}
         visible = {"state": self.state, "lines": [clean(line) for line in self.lines]}
         if self.page and self.observation_id:
             return visible | {
                 "observation_id": self.observation_id,
                 "page": self.page.model_dump(exclude={"path"}),
                 "controls": [{"id": control.id, "label": clean(control.label), "role": control.role,
-                              "action_class": control.action_class} for control in self.controls],
+                              "action_class": control.action_class,
+                              **({"url": destination} if control.action_class == "NAVIGATION" and (destination := public_route(
+                                  self.page.origin + control.destination, self.page.origin)) else {})} for control in self.controls],
                 "subscription": discover(self.facts, self.observation_id, origin=self.page.origin, offers=self.offers),
             }
         return visible | {"elements": [element.model_dump() | {"label": clean(element.label)} for element in self.elements]}
@@ -177,11 +181,13 @@ async def view(ctx, task, run):
     payload["approval"] = (dict(payload["approval"], title="Review and confirm on provider website")
                            if payload["approval"] else None)
     pending = run["pending"]
+    context = run["pageContext"] or {}
     payload.update(providerUrl=task["providerUrl"], capability=run["capability"], expiresAt=iso(run["expiresAt"]),
                    outcome=run["outcome"], command=None, browserMode=run["browserMode"],
                    browserReady=bool(run["browserTargetId"]) and task["status"] not in TERMINAL,
-                   discovery=run["discovery"], phase=(run["pageContext"] or {}).get("phase"),
-                   blockedReason=(run["pageContext"] or {}).get("blockedReason"))
+                   discovery=run["discovery"], phase=context.get("phase"), blockedReason=context.get("blockedReason"),
+                   cache_hit=context.get("route_status") == "hit", route_status=context.get("route_status", "miss"),
+                   navigation_state=context.get("navigation_state"))
     if run["browserMode"] == "extension" and task["status"] in ("running", "verifying") and pending and pending.get("dispatch"):
         payload["command"] = pending["dispatch"]
     return {"data": payload}
@@ -256,13 +262,17 @@ async def start(db: Tx, owner: Viewer, body: Start):
     if existing:
         return await view(ctx, *(await run_for(ctx, existing)))
     at = now()
+    mode = browser_mode(destination)
+    domain = urlsplit(destination).hostname
+    cached = await get_cached_cancel_url(db, domain) if mode == "cloud" and scoped_url(destination, destination) else None
     task = (await db.execute(insert(CancellationTask).values(
         workspaceId=owner.id, subscriptionId=item["id"], providerUrl=destination, mode="live", status="starting",
         scenario="standard", stage="account", startedAt=at, updatedAt=at,
     ).returning(CancellationTask))).mappings().one()
     run = (await db.execute(insert(LiveBrowserRun).values(
         taskId=task["id"], workspaceId=owner.id, subscriptionId=item["id"], capability=token_hex(32),
-        expiresAt=at + timedelta(minutes=15), browserMode=browser_mode(destination),
+        expiresAt=at + timedelta(minutes=15), browserMode=mode,
+        pageContext={"route_status": "checking", "cached_route": cached} if cached else None,
     ).returning(LiveBrowserRun))).mappings().one()
     await audit(db, item, "attempt", "Started a live cancellation")
     return await view(ctx, task, run)
@@ -288,6 +298,8 @@ def dispatch(call):
         return {"id": call_id, "tool": name, "element": element}
     if name == "scroll_page" and args.get("direction") in ("up", "down"):
         return {"id": call_id, "tool": name, "direction": args["direction"]}
+    if name == "navigate_to_url" and isinstance(args.get("url"), str):
+        return {"id": call_id, "tool": name, "url": args["url"]}
     if name in {"observe_page", "verify_cancellation"}:
         return {"id": call_id, "tool": name}
     return None
@@ -309,23 +321,51 @@ BLOCK_MESSAGES = {
 }
 
 
-async def mark_waiting(ctx, task, run, reason, message=None):
+def authentication_state(reason):
+    if reason == "auth_redirect":
+        return "AUTHENTICATION_IN_PROGRESS"
+    if reason in ("outside_provider", "billing_redirect"):
+        return "UNEXPECTED_EXTERNAL_PAGE"
+    return "AUTHENTICATION_REQUIRED"
+
+
+async def wait_for_auth(ctx, task, run, reason):
+    state = authentication_state(reason)
+    blocked = "UNSAFE_EXTERNAL_PAGE" if state == "UNEXPECTED_EXTERNAL_PAGE" else "AUTH_REQUIRED"
+    message = "Finish the provider sign-in in the live browser, then check and continue." if state == "AUTHENTICATION_IN_PROGRESS" else None
+    return await mark_waiting(ctx, task, run, blocked, message, state)
+
+
+async def mark_waiting(ctx, task, run, reason, message=None, navigation_state=None):
     context = dict(run["pageContext"] or {})
     context.update(phase="waiting_for_customer", blockedReason=reason, controls=[])
+    if navigation_state:
+        context["navigation_state"] = navigation_state
     await save_run(ctx, run, pageContext=context)
     return await change(ctx, task, "waiting_for_login", message or BLOCK_MESSAGES[reason],
-                        pausedFrom=task["status"])
+                        pausedFrom=(task.get("pausedFrom") or "running") if task["status"] == "waiting_for_login" else task["status"])
 
 
-def browser_command(run, command):
+def browser_command(run, command, provider=None):
     context = run["pageContext"] or {}
-    if command["tool"] in ("click_element", "highlight_element"):
+    if command["tool"] == "navigate_to_url":
+        url = public_route(command.get("url"), provider)
+        if not url:
+            return None, "unsafe_url"
+        if url in context.get("attempted_urls", []):
+            return None, "repeated_url"
+        control = next((entry for entry in context.get("controls", []) if entry.get("destination") and
+                        provider_origin(provider) + entry["destination"] == url), None)
+        if not control or classify(ControlEvidence.model_validate(control)) != "NAVIGATION":
+            return None, "unsafe_url"
+        command = command | {"element": control["id"], "url": url}
+    if command["tool"] in ("click_element", "highlight_element", "navigate_to_url"):
         current = next((entry for entry in context.get("controls", []) if entry["id"] == command["element"]), None)
         if not current or not fresh(context):
             return None, "stale"
         evidence = ControlEvidence.model_validate(current)
         evidence.action_class = classify(evidence)
-        if command["tool"] == "click_element" and evidence.action_class not in SAFE_ACTIONS:
+        if command["tool"] != "highlight_element" and evidence.action_class not in SAFE_ACTIONS:
             return None, "blocked"
         command = command | {"control": evidence.model_dump(), "expectedPath": context["path"]}
     return command, None
@@ -335,40 +375,96 @@ def action_signature(run, command):
     context = run["pageContext"] or {}
     control = command.get("control", {})
     return [context.get("fingerprint"), command["tool"],
-            control.get("label") or command.get("direction"), control.get("destination")]
+            control.get("label") or command.get("direction"), command.get("url", control.get("destination"))]
+
+
+async def observe_after(browser_id, url, command, target):
+    result = await operate_browser(browser_id, url, command, target)
+    for delay in (0.05, 0.1, 0.2, 0.35):
+        if result.get("state") != "stale":
+            break
+        await asyncio.sleep(delay)
+        result = await operate_browser(browser_id, url, command, target)
+    return result
+
+
+def has_cancellation_control(body):
+    return any(entry.id.startswith(body.observation_id + ":") and entry.kind == "unknown"
+               and classify(entry) == "FINAL_CANCELLATION" and re.search(
+                   r"\b(?:subscription|membership|plan|cancellation|renewal|auto[ -]?renew)\b", entry.label, re.I)
+               for entry in body.controls)
+
+
+async def cache_failed(ctx, task, run):
+    context = run["pageContext"]
+    await invalidate_cached_cancel_url(ctx.db, urlsplit(task["providerUrl"]).hostname, context["cached_route"])
+    await save_run(ctx, run, pageContext=context | {"route_status": "fallback", "cached_route": None,
+                                                   "controls": [], "observation_id": None})
+
+
+async def check_cached_route(ctx, task, run, body):
+    if (run["pageContext"] or {}).get("route_status") != "checking":
+        return body
+    context = run["pageContext"]
+    cached = context["cached_route"]
+    if body.state == "auth" and body.reason not in ("outside_provider", "billing_redirect"):
+        return body
+    if body.state == "ok" and body.page and body.observation_id and body.page.public_route == cached and has_cancellation_control(body):
+        await save_cached_cancel_url(ctx.db, urlsplit(cached).hostname, cached)
+        await save_run(ctx, run, pageContext=context | {"route_status": "hit", "cached_route": None,
+                                                       "last_saved_route": cached})
+        return body
+    await cache_failed(ctx, task, run)
+    url = task["providerUrl"]
+    if cached != url:
+        browser, target = run["browserSessionId"], run["browserTargetId"]
+        try:
+            await operate_browser(browser, url, {"tool": "open_billing"}, target)
+        except ApiError as error:
+            if error.code != "browser_navigation":
+                raise
+            return BrowserResult(capability=body.capability, callId=body.callId, state="error")
+        result = await observe_after(browser, url, {"id": body.callId, "tool": "observe_page"}, target)
+        return BrowserResult.model_validate(result | {"capability": body.capability, "callId": body.callId})
+    return body
 
 
 async def execute_cloud(ctx, task, run, command, capability):
     attempted = command
-    command, denied = browser_command(run, command)
+    url = task["providerUrl"] if attempted["tool"] == "navigate_to_url" else None
+    command, denied = browser_command(run, command, url)
     pending = run["pending"]["call"]
     context = run["pageContext"] or {}
     history = context.get("history", [])
     if denied:
         control = next((entry for entry in context.get("controls", []) if entry["id"] == attempted.get("element")), {})
-        signature = action_signature(run, attempted | {"control": control, "tool": denied + ":" + attempted["tool"]})
+        # Do not persist malformed or potentially sensitive URLs from a tool call.
+        signature = action_signature(run, {"control": control, "tool": denied + ":" + attempted["tool"]})
         if history.count(signature) >= 2:
             task = await mark_waiting(ctx, task, run, "MANUAL_ONLY_STEP" if denied == "blocked" else "UNKNOWN_PAGE_STATE")
             return await view(ctx, task, run)
         await save_run(ctx, run, pageContext=context | {"history": [*history[-11:], signature]})
-        await answer(ctx, run, pending, {"state": denied, "reason": "MANUAL_ONLY_STEP" if denied == "blocked" else "UNKNOWN_PAGE_STATE",
-                                       "next": "Observe the page before using another control."})
+        direct_error = denied in {"unsafe_url", "repeated_url"}
+        await answer(ctx, run, pending, {"state": "blocked" if direct_error else denied,
+                                       "reason": denied if direct_error else "MANUAL_ONLY_STEP" if denied == "blocked" else "UNKNOWN_PAGE_STATE",
+                                       "next": "Use a different observed control." if direct_error else "Observe the page before using another control."})
         return await view(ctx, task, run)
-    moves = command["tool"] in ("click_element", "scroll_page")
+    moves = command["tool"] in ("click_element", "scroll_page", "navigate_to_url")
     signature = action_signature(run, command)
     if moves and history.count(signature) >= 2:
         task = await mark_waiting(ctx, task, run, "NO_CANCELLATION_PATH_FOUND")
         return await view(ctx, task, run)
     browser_id, target, url = run["browserSessionId"], run["browserTargetId"], task["providerUrl"]
     try:
+        if moves:
+            context = context | {"history": [*history[-11:], signature]}
+            if command["tool"] == "navigate_to_url":
+                context["attempted_urls"] = [*context.get("attempted_urls", []), command["url"]]
+            await save_run(ctx, run, pageContext=context)
         result = await operate_browser(browser_id, url, command, target)
         if moves and result.get("state") == "ok":
-            await save_run(ctx, run, pageContext=context | {"history": [*history[-11:], signature]})
-            # Follow the resulting page rather than asking H to act on an old control snapshot.
-            result = await operate_browser(browser_id, url, {"id": command["id"], "tool": "observe_page"}, target)
-            if result.get("state") == "stale":
-                await asyncio.sleep(0.25)
-                result = await operate_browser(browser_id, url, {"id": command["id"], "tool": "observe_page"}, target)
+            await save_run(ctx, run, pageContext=context | {"controls": []})
+            result = await observe_after(browser_id, url, {"id": command["id"], "tool": "observe_page"}, target)
     except ApiError as error:
         if error.code != "browser_closed":
             raise
@@ -392,10 +488,30 @@ async def poll(db: Tx, owner: Viewer, task_id: UUID, body: Grant):
             await save_run(ctx, run, browserSessionId=await create_browser())
             return await view(ctx, task, run)
         if not run["browserTargetId"]:
-            target = await operate_browser(run["browserSessionId"], task["providerUrl"])
+            context = run["pageContext"] or {}
+            cached = cacheable_url(context.get("cached_route"), task["providerUrl"])
+            try:
+                target = await operate_browser(run["browserSessionId"], cached or task["providerUrl"])
+            except ApiError as error:
+                if not cached or error.code != "browser_navigation":
+                    raise
+                await cache_failed(ctx, task, run)
+                return await view(ctx, task, run)
             await save_run(ctx, run, browserTargetId=target)
             task = await change(ctx, task, "starting", "Opened the in-app browser.")
             return await view(ctx, task, run)
+        if (run["pageContext"] or {}).get("route_status") == "checking":
+            result = await observe_after(run["browserSessionId"], task["providerUrl"],
+                                         {"id": "cache-check", "tool": "observe_page"}, run["browserTargetId"])
+            observation = BrowserResult.model_validate(result | {"capability": body.capability, "callId": "cache-check"})
+            observation = await check_cached_route(ctx, task, run, observation)
+            if observation.state == "auth":
+                task = await wait_for_auth(ctx, task, run, observation.reason)
+                return await view(ctx, task, run)
+            if observation.state == "ok" and observation.page and observation.observation_id:
+                task = await record_observation(ctx, task, run, observation)
+            else:
+                return await view(ctx, await mark_waiting(ctx, task, run, "UNKNOWN_PAGE_STATE"), run)
         if run["pending"] and (command := run["pending"].get("dispatch")):
             return await execute_cloud(ctx, task, run, command, body.capability)
     if run["pending"]:
@@ -421,6 +537,28 @@ async def poll(db: Tx, owner: Viewer, task_id: UUID, body: Grant):
         args = call.get("args")
         args = args if isinstance(args, dict) else {}
         message = clean(str(args.get("message", ""))) or "Review the provider page."
+        if run["browserMode"] == "cloud":
+            context = run["pageContext"] or {}
+            element = args.get("element")
+            controls = [ControlEvidence.model_validate(entry) for entry in context.get("controls", [])] if fresh(context) else []
+            approval_classes = {"FINAL_CANCELLATION", "ACCOUNT_MUTATION", "UNKNOWN"}
+            selected = next((entry for entry in controls if entry.id == element), None)
+            if name == "request_approval":
+                if element is None:
+                    selected = next((entry for entry in controls if classify(entry) == "FINAL_CANCELLATION"), None)
+                if not selected or classify(selected) not in approval_classes:
+                    await answer(ctx, run, call, {"state": "blocked", "reason": "approval_requires_consequential_control"})
+                    return await view(ctx, task, run)
+            if selected and (element is not None or name == "request_approval"):
+                highlight, _ = browser_command(run, {"id": call["id"], "tool": "highlight_element", "element": selected.id})
+                result = await operate_browser(run["browserSessionId"], task["providerUrl"], highlight, run["browserTargetId"])
+                if result.get("state") == "auth":
+                    await save_run(ctx, run, pending={"call": call})
+                    task = await wait_for_auth(ctx, task, run, result.get("reason"))
+                    return await view(ctx, task, run)
+                if name == "request_approval" and result.get("state") != "ok":
+                    await answer(ctx, run, call, {"state": "stale", "reason": "approval_requires_current_control"})
+                    return await view(ctx, task, run)
         await save_run(ctx, run, pending={"call": call})
         if name == "request_approval":
             await db.execute(insert(AgentApproval).values(taskId=task_id, workspaceId=owner.id, actionType=APPROVAL_TYPE,
@@ -433,8 +571,13 @@ async def poll(db: Tx, owner: Viewer, task_id: UUID, body: Grant):
             reason = args.get("reason")
             if reason not in ("AUTH_REQUIRED", "MANUAL_ONLY_STEP", "NO_CANCELLATION_PATH_FOUND", "UNKNOWN_PAGE_STATE"):
                 reason = "MANUAL_ONLY_STEP"
-            task = await mark_waiting(ctx, task, run, reason, message)
-    elif command and (task["status"] != "verifying" or name in {"verify_cancellation", "observe_page"}):
+            task = await mark_waiting(ctx, task, run, reason, message,
+                                      "AUTHENTICATION_REQUIRED" if reason == "AUTH_REQUIRED" else None)
+    elif command and (name != "navigate_to_url" or run["browserMode"] == "cloud") and (task["status"] != "verifying" or name in {"verify_cancellation", "observe_page"}):
+        if name == "navigate_to_url" and not public_route(command["url"], task["providerUrl"]):
+            # Answer immediately. Persisting the pending call would retain an untrusted URL.
+            await answer(ctx, run, call, {"state": "blocked", "reason": "unsafe_url"})
+            return await view(ctx, task, run)
         await save_run(ctx, run, pending={"call": call, "dispatch": command})
         if run["browserMode"] == "extension" or (name == "observe_page" and not run["pageContext"]):
             task = await change(ctx, task, task["status"], MESSAGES[name])
@@ -516,8 +659,7 @@ async def apply_observation(ctx, task, run, body):
     if not pending or pending["call"]["id"] != body.callId or task["status"] not in ("running", "verifying"):
         raise ApiError(409, "stale_call", "The browser action is no longer authorized.")
     if body.state == "auth":
-        reason = "UNSAFE_EXTERNAL_PAGE" if body.reason in ("outside_provider", "billing_redirect") else "AUTH_REQUIRED"
-        task = await mark_waiting(ctx, task, run, reason)
+        task = await wait_for_auth(ctx, task, run, body.reason)
         return await view(ctx, task, run)
     if run["browserMode"] == "cloud" and body.state in ("stale", "error") and pending["call"]["tool_name"] in ("observe_page", "verify_cancellation"):
         task = await mark_waiting(ctx, task, run, "UNKNOWN_PAGE_STATE")
@@ -535,6 +677,15 @@ async def apply_observation(ctx, task, run, body):
     return await view(ctx, task, run)
 
 
+def subscription_context(body):
+    fields = discover(body.facts, body.observation_id, origin=body.page.origin, offers=[])["fields"]
+    return bool(body.evidence or {"next_renewal", "auto_renew", "subscription_status"} & fields.keys())
+
+
+def account_context(body):
+    return body.page.account_visible or subscription_context(body)
+
+
 async def record_observation(ctx, task, run, body, action=None, *, resumed=False):
     context = run["pageContext"] or {}
     body.controls = [entry for entry in body.controls if entry.id.startswith(body.observation_id + ":")]
@@ -543,8 +694,14 @@ async def record_observation(ctx, task, run, body, action=None, *, resumed=False
     body.facts = [FieldEvidence(label=clean(item.label), value=clean(item.value)) for item in body.facts]
     body.offers = [clean(line) for line in body.offers]
     observed = discover(body.facts, body.observation_id, origin=body.page.origin, offers=body.offers)
-    if {"next_renewal", "auto_renew", "subscription_status"} & observed["fields"].keys():
-        body.page.navigation_state = "AUTHENTICATED_PROVIDER_PAGE"
+    if account_context(body):
+        body.page.navigation_state = "AUTHENTICATED"
+    if (body.page.public_route and body.page.public_route != context.get("last_saved_route")
+            and has_cancellation_control(body) and task["status"] != "verifying"):
+        cached = cacheable_url(body.page.public_route, task["providerUrl"])
+        if cached:
+            await save_cached_cancel_url(ctx.db, urlsplit(cached).hostname, cached)
+            context = context | {"last_saved_route": cached}
     digest = fingerprint(body.page, body.lines, body.controls, body.facts)
     repeats = context.get("repeats", 0) + 1 if context.get("fingerprint") == digest and not resumed else 0
     if repeats >= 5:
@@ -561,11 +718,11 @@ async def record_observation(ctx, task, run, body, action=None, *, resumed=False
         phase = "checking_cancellation"
     else:
         phase = "subscription_found" if merged else "finding_subscription"
-    await save_run(ctx, run, pageContext={
+    await save_run(ctx, run, pageContext=context | {
         "phase": phase, "path": body.page.path, "fingerprint": digest, "repeats": repeats, "blockedReason": None,
         "at": datetime.now(UTC).isoformat(), "observation_id": body.observation_id,
         "controls": [entry.model_dump() for entry in body.controls],
-        "history": [] if resumed else context.get("history", []),
+        "history": [] if resumed else context.get("history", []), "navigation_state": body.page.navigation_state,
     }, discovery=discovery)
     if merged and not prior.get("fields"):
         task = await change(ctx, task, task["status"], "Subscription details found on the provider page.")
@@ -576,7 +733,7 @@ async def record_observation(ctx, task, run, body, action=None, *, resumed=False
             "subscription_found": "Read subscription details from the provider.",
             "finding_subscription": "Finding the subscription settings.",
         }[phase])
-    elif action == "click_element" and digest != context.get("fingerprint"):
+    elif action in ("click_element", "navigate_to_url") and digest != context.get("fingerprint"):
         task = await change(ctx, task, task["status"], "Opened a control and read the updated provider page.")
     return task
 
@@ -587,13 +744,17 @@ async def check_ready(task, run, grant):
         raise ApiError(409, "browser_not_ready", "The in-app browser is still opening.")
     url = task["providerUrl"]
     probe = {"id": "ready-check", "tool": "observe_page"}
-    result = await operate_browser(browser_id, url, probe, target_id)
-    if result.get("reason") == "billing_redirect":
+    result = await observe_after(browser_id, url, probe, target_id)
+    context = run["pageContext"] or {}
+    require_account = context.get("blockedReason") == "AUTH_REQUIRED"
+    pending = run["pending"]
+    metadata = {"capability": grant, "callId": pending["call"]["id"] if pending else probe["id"]}
+    observation = BrowserResult.model_validate(result | metadata)
+    same_origin_home = (observation.state == "ok" and require_account and observation.page
+                        and observation.page.public_route != public_route(url, url) and not subscription_context(observation))
+    if result.get("reason") == "billing_redirect" or same_origin_home:
         await operate_browser(browser_id, url, {"tool": "open_billing"}, target_id)
-        result = await operate_browser(browser_id, url, probe, target_id)
-    if result.get("state") == "stale" or result.get("reason") == "billing_redirect":
-        await asyncio.sleep(0.35)
-        result = await operate_browser(browser_id, url, probe, target_id)
+        result = await observe_after(browser_id, url, probe, target_id)
     if result.get("reason") == "billing_redirect":
         raise ApiError(409, "billing_origin_changed", "The saved website still redirects to another provider origin. If it is the billing site, save its exact HTTPS billing URL and start a new cancellation.")
     if result.get("reason") == "outside_provider":
@@ -602,8 +763,12 @@ async def check_ready(task, run, grant):
         raise ApiError(409, "sign_in_pending", "The provider still shows sign-in or a security check. Finish it in the live browser before resuming.")
     if result.get("state") != "ok":
         raise ApiError(409, "page_not_ready", "The billing page is still loading. Wait for it to open, then try again.")
-    pending = run["pending"]
-    return BrowserResult.model_validate(result | {"capability": grant, "callId": pending["call"]["id"] if pending else probe["id"]})
+    observation = BrowserResult.model_validate(result | metadata)
+    if not observation.page or not observation.observation_id or observation.page.origin != provider_origin(url):
+        raise ApiError(409, "page_not_ready", "The provider page has not returned a fresh observation yet.")
+    if require_account and not account_context(observation):
+        raise ApiError(409, "sign_in_pending", "Open the signed-in subscription page in the live browser before continuing.")
+    return observation
 
 
 @router.post("/{task_id}/control")
@@ -628,11 +793,22 @@ async def control(db: Tx, owner: Viewer, task_id: UUID, body: Control):
         elif action == "open_billing" and status == "waiting_for_login" and run["browserMode"] == "cloud":
             if not run["browserSessionId"] or not run["browserTargetId"]:
                 raise ApiError(409, "browser_not_ready", "The in-app browser is still opening.")
+            if (run["pageContext"] or {}).get("navigation_state") == "AUTHENTICATION_IN_PROGRESS":
+                raise ApiError(409, "sign_in_pending", "Finish the provider sign-in in the live browser before returning to billing.")
             await operate_browser(run["browserSessionId"], task["providerUrl"], {"tool": "open_billing"}, run["browserTargetId"])
             task = await change(ctx, task, status, "Returned to the provider’s billing page. Check the page before resuming.")
         elif action == "ready" and status == "waiting_for_login":
             try:
                 observation = await check_ready(task, run, body.capability) if run["browserMode"] == "cloud" else None
+                if observation:
+                    observation = await check_cached_route(ctx, task, run, observation)
+                    if observation.state == "auth":
+                        return await view(ctx, await wait_for_auth(ctx, task, run, observation.reason), run)
+                    if observation.state != "ok" or not observation.page or not observation.observation_id:
+                        return await view(ctx, await mark_waiting(ctx, task, run, "UNKNOWN_PAGE_STATE"), run)
+                    if ((run["pageContext"] or {}).get("blockedReason") == "AUTH_REQUIRED"
+                            and not account_context(observation)):
+                        return await view(ctx, await wait_for_auth(ctx, task, run, None), run)
             except ApiError as error:
                 if error.code != "browser_closed":
                     raise
@@ -645,7 +821,8 @@ async def control(db: Tx, owner: Viewer, task_id: UUID, body: Control):
             if observation and observation.page and observation.observation_id:
                 # Clear pre-handoff controls, fingerprints and repeated-action counters.
                 if pending and pending["call"]["tool_name"] in ("observe_page", "verify_cancellation"):
-                    await save_run(ctx, run, pageContext={"controls": [], "history": []})
+                    await save_run(ctx, run, pageContext=(run["pageContext"] or {}) |
+                                   {"controls": [], "history": [], "repeats": 0, "fingerprint": None})
                 else:
                     task = await record_observation(ctx, task, run, observation, resumed=True)
             if pending:

@@ -194,12 +194,16 @@ async def test_cloud_cancellation_needs_no_extension_and_keeps_manual_handoff(ap
     released = []
     ready_checks = iter([
         {"state": "auth"},
+        {"state": "auth", "reason": "auth_redirect"},
         {"state": "auth", "reason": "outside_provider"},
         {"state": "auth", "reason": "billing_redirect"},
         {"state": "ok", "lines": ["Subscription settings"],
          "observation_id": "11111111-1111-4111-8111-111111111111",
          "page": {"origin": PRICE["website"], "path": "fixture-billing", "title": "Subscription settings"},
-         "facts": [{"label": "Plan", "value": "Starter"}, {"label": "Price", "value": "GBP 29.99"}]},
+         "facts": [{"label": "Plan", "value": "Starter"}, {"label": "Price", "value": "GBP 29.99"},
+                   {"label": "Subscription status", "value": "Active"}],
+         "controls": [{"id": "11111111-1111-4111-8111-111111111111:0", "kind": "unknown",
+                       "role": "button", "label": "Cancel subscription"}]},
     ])
 
     async def create():
@@ -273,6 +277,10 @@ async def test_cloud_cancellation_needs_no_extension_and_keeps_manual_handoff(ap
     assert response.status_code == 409 and response.json()["error"]["code"] == "sign_in_pending"
     assert not answered
     response = await client.post(path + "/control", headers=headers, json=ready)
+    assert response.status_code == 409 and response.json()["error"]["code"] == "sign_in_pending"
+    assert "Return to billing" not in response.json()["error"]["message"]
+    assert not answered and all(command is None or command["tool"] != "open_billing" for command in operated)
+    response = await client.post(path + "/control", headers=headers, json=ready)
     assert response.status_code == 409 and response.json()["error"]["code"] == "outside_provider"
     assert (await poll())["status"] == "waiting_for_login" and not answered
     response = await client.post(path + "/control", headers=headers, json=grant | {"action": "open_billing"})
@@ -287,6 +295,7 @@ async def test_cloud_cancellation_needs_no_extension_and_keeps_manual_handoff(ap
     assert [command["tool"] for command in operated if command][-3:] == ["observe_page", "open_billing", "observe_page"]
     approval = (await poll())["approval"]
     assert approval and not released
+    assert operated[-1]["tool"] == "highlight_element"
     response = await client.post(path + "/control", headers=headers, json=grant | {"action": "approve", "approvalId": approval["id"]})
     assert result(response, 200)["status"] == "verifying"
     assert (await poll())["status"] == "verifying"
@@ -294,6 +303,85 @@ async def test_cloud_cancellation_needs_no_extension_and_keeps_manual_handoff(ap
     assert complete["status"] == "completed" and complete["outcome"] == "renewal_disabled"
     assert released == ["browser-fixture"]
     assert (await client.get(path + "/preview", headers=headers)).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_cloud_task_validates_postgres_cached_route_before_reporting_hit(api, monkeypatch):
+    from untangle import live_browser
+    from untangle.models import ProviderCancellationRoute
+    from untangle.provider_routes import get_cached_cancel_url, save_cached_cancel_url
+
+    client, prefix, _, _ = api
+    for key in ("HAI_API_KEY", "BROWSERBASE_API_KEY", "BROWSERBASE_PROJECT_ID"):
+        monkeypatch.setenv(key, "fixture")
+    settings.cache_clear()
+    domain = f"billing.{prefix.replace('_', '-')}.example"
+    origin = f"https://{domain}"
+    saved, cached = origin + "/subscription", origin + "/cancellation-options"
+    pointer = {"url": saved, "valid": True}
+    visited = []
+    snapshot = str(uuid4())
+
+    async def create():
+        return "browser"
+
+    async def browser(session, url, command=None, target_id=None):
+        assert session == "browser"
+        if command is None or command["tool"] == "open_billing":
+            visited.append(url)
+            pointer["url"] = url
+            return "tab"
+        assert target_id == "tab"
+        controls = [{"id": snapshot + ":0", "role": "button", "label": "Cancel subscription", "kind": "unknown"}]
+        return {"state": "ok", "observation_id": snapshot, "page": {"origin": origin, "path": "page",
+                "url": pointer["url"], "public_route": pointer["url"]}, "controls": controls if pointer["valid"] else []}
+
+    async def release(_session):
+        pass
+
+    async def agent(_task):
+        return "agent"
+
+    async def h_request(*_args, **_kwargs):
+        return {"status": "running"}
+
+    monkeypatch.setattr(live_browser, "create_browser", create)
+    monkeypatch.setattr(live_browser, "operate_browser", browser)
+    monkeypatch.setattr(live_browser, "release_browser", release)
+    monkeypatch.setattr(live_browser, "start_h_session", agent)
+    monkeypatch.setattr(live_browser, "h_request", h_request)
+    headers = auth(prefix + "_user") | {"Origin": ORIGIN}
+    listing = result(await client.post(API + "/subscriptions", headers=headers, json=PRICE | {"website": saved}), 201)
+    base = API + "/live-cancellations"
+
+    async def run_browser():
+        run = result(await client.post(base, headers=headers, json={"subscriptionId": listing["id"]}), 200)
+        assert run["route_status"] == "checking" and not run["cache_hit"]
+        path, grant = base + "/" + run["id"], {"capability": run["capability"]}
+        for _ in range(3):
+            run = result(await client.post(path + "/poll", headers=headers, json=grant), 200)
+        return run, path, grant
+
+    try:
+        async with sessions().begin() as db:
+            await save_cached_cancel_url(db, domain, cached)
+        run, path, grant = await run_browser()
+        assert run["cache_hit"] and run["route_status"] == "hit" and visited == [cached]
+        result(await client.post(path + "/control", headers=headers, json=grant | {"action": "stop"}), 200)
+
+        pointer["valid"] = False
+        run, path, grant = await run_browser()
+        assert not run["cache_hit"] and run["route_status"] == "fallback" and visited == [cached, cached, saved]
+        result(await client.post(path + "/poll", headers=headers, json=grant), 200)
+        assert visited == [cached, cached, saved]
+        async with sessions().begin() as db:
+            assert await get_cached_cancel_url(db, domain) is None
+            failures = await db.scalar(select(ProviderCancellationRoute.c.failure_count).where(
+                ProviderCancellationRoute.c.provider_domain == domain))
+            assert failures == 1
+    finally:
+        async with sessions().begin() as db:
+            await db.execute(delete(ProviderCancellationRoute).where(ProviderCancellationRoute.c.provider_domain == domain))
 
 
 @pytest.mark.asyncio

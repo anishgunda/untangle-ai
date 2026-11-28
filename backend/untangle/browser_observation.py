@@ -16,13 +16,18 @@ FINAL = re.compile(r"\b(?:cancel|end|terminate|unsubscribe|stop renewal|turn off
 MUTATION = re.compile(r"\b(?:delete|remove|buy|purchase|checkout|accept|agree|subscribe|upgrade|downgrade|reactivate|save|pay|change|update)\b", re.I)
 LOGIN = re.compile(r"\b(?:sign[ -]?in|log[ -]?in|authenticate|verify identity|password|security check)\b", re.I)
 NAVIGATION = re.compile(r"\b(?:account|settings|membership|subscription|billing|plans?|benefits|help|cancellation)\b", re.I)
+INFO_ROUTE = re.compile(r"(?:^|/)(?:cancellation|renewal)[-_/](?:options|settings|terms|policy|details|overview|help)/?$", re.I)
 
 
 class Page(BaseModel):
     origin: str = Field(max_length=280)
     path: str = Field(max_length=240)
     title: str = Field(default="", max_length=140)
-    navigation_state: Literal["PROVIDER_PAGE", "AUTHENTICATED_PROVIDER_PAGE"] = "PROVIDER_PAGE"
+    url: str | None = Field(default=None, max_length=300)
+    public_route: str | None = Field(default=None, max_length=300, exclude=True)
+    navigation_state: Literal["PROVIDER_PAGE", "AUTHENTICATION_REQUIRED", "AUTHENTICATION_IN_PROGRESS",
+                              "AUTHENTICATED", "UNEXPECTED_EXTERNAL_PAGE"] = "PROVIDER_PAGE"
+    account_visible: bool = Field(default=False, exclude=True)
 
 
 class ControlEvidence(BaseModel):
@@ -44,6 +49,9 @@ def classify(control: ControlEvidence) -> ActionClass:
     words = f"{control.label} {control.context} {re.sub(r'[/_-]', ' ', control.destination)}"
     if LOGIN.search(words):
         return "AUTHENTICATION"
+    if (control.kind == "link" and control.role == "link" and INFO_ROUTE.search(control.destination)
+            and re.fullmatch(r"(?:cancel subscription|cancellation options|cancellation settings|renewal settings)", control.label, re.I)):
+        return "NAVIGATION"
     if FINAL.search(words):
         return "FINAL_CANCELLATION"
     if MUTATION.search(words):

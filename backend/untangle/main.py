@@ -21,7 +21,7 @@ from .config import settings
 from .db import rate_sessions, session, sessions
 from .errors import ApiError
 from .cloud_browser import check_access, close_connections
-from .h_agents import h_request
+from .h_agents import h_client, h_request, use_h_client
 from .middleware import PRIVATE_HEADERS, RequestGuards, error_response
 from .models import CancellationTask, Workspace
 from .schemas import (
@@ -285,6 +285,22 @@ async def webhook(request: Request, db: Tx):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    async with h_client() as client:
+        app.state.h_client = client
+        try:
+            with use_h_client(client):
+                await check_integrations(app)
+            yield
+        finally:
+            app.state.h_client = None
+            await close_connections()
+            for factory in (sessions, rate_sessions):
+                if factory.cache_info().currsize:
+                    await factory().kw["bind"].dispose()
+                    factory.cache_clear()
+
+
+async def check_integrations(app: FastAPI):
     app.state.h_agents = "not_configured"
     app.state.browser_service = "not_configured"
     if settings().hai_api_key:
@@ -303,12 +319,6 @@ async def lifespan(app: FastAPI):
             logger.warning("Browserbase startup check failed (%s)", error.code)
         else:
             app.state.browser_service = "connected"
-    yield
-    await close_connections()
-    for factory in (sessions, rate_sessions):
-        if factory.cache_info().currsize:
-            await factory().kw["bind"].dispose()
-            factory.cache_clear()
 
 
 def create_app() -> FastAPI:
@@ -329,7 +339,8 @@ def create_app() -> FastAPI:
     @app.middleware("http")
     async def disable_caching(request: Request, call_next):
         try:
-            response = await call_next(request)
+            with use_h_client(getattr(request.app.state, "h_client", None)):
+                response = await call_next(request)
         except Exception as error:
             logger.error("Untangle API failure (%s)", type(error).__name__)
             response = error_response(ApiError(500, "internal_error", "The request could not be completed."))

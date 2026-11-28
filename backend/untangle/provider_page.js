@@ -2,7 +2,7 @@ function inspectProvider(origin, command) {
     // This function is serialized by Chrome. It only uses the isolated world of the task tab.
     if (location.origin !== origin)
         return { state: "auth", reason: "outside_provider" };
-    if (document.readyState === "loading")
+    if (document.readyState === "loading" || document.querySelector('main[aria-busy="true"],[role=main][aria-busy="true"]'))
         return { state: "stale" };
     if (/\/(?:auth|login|sign[-_]?in|captcha|challenge|verification)(?:[./-]|$)/i.test(location.pathname)) {
         return { state: "auth" };
@@ -34,9 +34,11 @@ function inspectProvider(origin, command) {
             return null;
         const next = new URL(node.href);
         const text = label(node);
+        const infoLink = /(?:^|\/)(?:cancellation|renewal)[-_/](?:options|settings|terms|policy|details|overview|help)\/?$/i.test(next.pathname) &&
+            /^cancel subscription$/i.test(text);
         if (next.origin !== origin || next.username || next.password || next.search || next.hash || next.pathname.length > 240 ||
-            !/\b(manage|membership|subscription|billing|help|settings|benefits|account|prime|cancellation)\b/i.test(text) ||
-            /\b(?:cancel|confirm|end|disable|off|change|order|buy|accept|agree|remove|delete|logout|sign.out|checkout|payment|renew|purchase|pause|resume)\b/i.test(text + " " + next.pathname.replaceAll("_", "-")))
+            !/\b(manage|membership|subscription|billing|help|settings|benefits|account|prime|cancellation|renewal)\b/i.test(text) ||
+            /\b(?:cancel|confirm|end|disable|off|change|order|buy|accept|agree|remove|delete|logout|sign.out|checkout|payment|renew|purchase|pause|resume)\b/i.test((infoLink ? "" : text) + " " + next.pathname.replaceAll("_", "-")))
             return null;
         return /^(?:\/[a-z0-9][a-z0-9._-]*)+\/?$/i.test(next.pathname) ? next : null;
     }
@@ -156,5 +158,6 @@ function inspectProvider(origin, command) {
         .filter(line => /^(?:your prime membership (?:has ended|will end on|will not renew)|membership (?:cancelled|ends on)|auto-renewal is off|your subscription (?:will not renew|has been cancel(?:l)?ed|auto-renewal is (?:off|disabled)))\b/i.test(line)).slice(0, 8);
     const title = redact(document.title || "");
     return { state: "ok", observation_id: snapshot, page: {title: purpose.test(title) ? title.slice(0, 140) : "Provider page",
-        origin, path: ""}, lines, controls: elements, facts, offers, evidence };
+        origin, path: "", account_visible: Array.from(document.querySelectorAll("a,button")).some(node =>
+            visible(node) && /^(sign out|log out)$/i.test(label(node)))}, lines, controls: elements, facts, offers, evidence };
 }

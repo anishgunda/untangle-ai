@@ -3,8 +3,10 @@ import asyncio
 import hashlib
 import json
 import re
+import socket
+from ipaddress import ip_address
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
 import httpx
@@ -14,6 +16,7 @@ from websockets.protocol import State
 
 from .config import settings
 from .errors import ApiError
+from .provider_routes import public_route, scoped_url
 
 ROOT = "https://api.browserbase.com/v1/sessions"
 INSPECT = Path(__file__).with_name("provider_page.js").read_text(encoding="utf-8")
@@ -60,7 +63,75 @@ async def check_access():
 
 def provider_origin(url):
     parsed = urlsplit(url)
-    return f"{parsed.scheme}://{parsed.netloc}"
+    authority = parsed.netloc
+    if parsed.port is not None and parsed.port == {"https": 443, "http": 80}.get(parsed.scheme):
+        authority = authority.rsplit(":", 1)[0]
+    return f"{parsed.scheme}://{authority}"
+
+
+AUTH_PATH = re.compile(r"(?:^|[/._-])(?:login|log[-_]?in|signin|sign[-_]?in|auth|oauth2?|authorize|sso|saml2?|challenge|mfa)(?:[/._-]|$)", re.I)
+AUTH_HOST = re.compile(r"^(?:auth|login|sso|id|identity|signin|secure|accounts)[.-]", re.I)
+PROVIDER_PREFIX = re.compile(r"^(?:www|accounts?|billing|app|members?)\.")
+IDENTITY_HOSTS = {"accounts.google.com", "login.microsoftonline.com", "appleid.apple.com"}
+
+
+def same_provider(host, expected):
+    family = PROVIDER_PREFIX.sub("", expected)
+    return "." in family and (host == family or host.endswith("." + family))
+
+
+def is_auth_redirect(value, provider, entries):
+    url = urlsplit(value)
+    host, expected = url.hostname or "", urlsplit(provider).hostname or ""
+    if url.scheme != "https" or not host or url.username is not None or url.password is not None:
+        return False
+    query = parse_qs(url.query, max_num_fields=100) if url.query.count("&") < 100 else {}
+    callbacks = [callback for key in ("redirect_uri", "return_to", "returnUrl") for callback in query.get(key, [])]
+    callback_matches = False
+    for callback in callbacks:
+        try:
+            callback_matches |= provider_origin(callback) == provider_origin(provider)
+        except ValueError:
+            continue
+    oauth = bool({"client_id", "redirect_uri"} <= query.keys() or {"SAMLRequest", "RelayState"} <= query.keys())
+    auth_surface = host in IDENTITY_HOSTS or AUTH_HOST.search(host) or AUTH_PATH.search(url.path) or oauth
+    if auth_surface and same_provider(host, expected):
+        return True
+    # Follow the contiguous auth portion of this tab's history. Stop at unrelated navigation.
+    for entry in reversed(entries[-16:]):
+        if any(provider_origin(entry.get(key, "")) == provider_origin(provider) for key in ("url", "userTypedURL")):
+            return bool(auth_surface or callback_matches)
+        previous = urlsplit(entry.get("url", ""))
+        if previous.hostname == host and AUTH_PATH.search(previous.path):
+            auth_surface = True
+        if (previous.hostname != host and previous.hostname not in IDENTITY_HOSTS
+                and not AUTH_HOST.search(previous.hostname or "") and not AUTH_PATH.search(previous.path)):
+            break
+    return False
+
+
+async def resolves_publicly(url):
+    try:
+        async with asyncio.timeout(2):
+            addresses = await asyncio.get_running_loop().getaddrinfo(urlsplit(url).hostname, 443, type=socket.SOCK_STREAM)
+        return bool(addresses) and all(ip_address(entry[4][0]).is_global for entry in addresses)
+    except (TimeoutError, OSError, ValueError):
+        return False
+
+
+async def navigate(cdp, session, url):
+    result = await cdp.command("Page.navigate", {"url": url}, session)
+    if result.get("errorText"):
+        return "error"
+    if loader := result.get("loaderId"):
+        for delay in (0, 0.05, 0.1, 0.2, 0.35, 0.6):
+            if delay:
+                await asyncio.sleep(delay)
+            frame = (await cdp.command("Page.getFrameTree", session=session))["frameTree"]["frame"]
+            if frame.get("loaderId") == loader:
+                return "ok"
+        return "stale"
+    return "ok"
 
 
 class DevTools:
@@ -152,8 +223,7 @@ async def operate_browser(browser_id, url, command=None, target_id=None):
                     raise ApiError(502, "browser_page", "The remote browser did not open a tab.")
             attached = (await cdp.command("Target.attachToTarget", {"targetId": target_id, "flatten": True}))["sessionId"]
             if command is None or command["tool"] == "open_billing":
-                navigation = await cdp.command("Page.navigate", {"url": url}, attached)
-                if navigation.get("errorText"):
+                if await navigate(cdp, attached, url) == "error":
                     raise ApiError(502, "browser_navigation", "The remote browser could not open the provider page.")
                 return target_id
             frame = (await cdp.command("Page.getFrameTree", session=attached))["frameTree"]["frame"]
@@ -161,24 +231,20 @@ async def operate_browser(browser_id, url, command=None, target_id=None):
                 return {"state": "stale"}
             if provider_origin(frame["url"]) != provider_origin(url):
                 current = urlsplit(frame["url"])
-                expected = urlsplit(url).hostname or ""
-                family = re.sub(r"^(?:www|account|billing|app)\.", "", expected)
-                host = current.hostname or ""
-                same_family = "." in family and (host == family or host.endswith("." + family))
-                auth_path = re.search(r"(?:^|/)(?:login|sign[-_]?in|auth|oauth2?|authorize|sso|challenge)(?:[./_-]|$)", current.path, re.I)
-                identity_host = host in {"accounts.google.com", "login.microsoftonline.com", "appleid.apple.com"}
-                if current.scheme == "https" and identity_host:
+                if current.scheme == "https":
                     history = await cdp.command("Page.getNavigationHistory", session=attached)
-                    entries = history.get("entries", [])[:history.get("currentIndex", 0) + 1]
-                    approved = provider_origin(url)
-                    if any(provider_origin(entry.get(key, "")) == approved
-                           for entry in entries[-3:] for key in ("url", "userTypedURL")):
+                    entries = history.get("entries", [])[:history.get("currentIndex", -1) + 1]
+                    if is_auth_redirect(frame["url"], url, entries):
                         return {"state": "auth", "reason": "auth_redirect"}
-                if current.scheme == "https" and same_family and auth_path:
-                    return {"state": "auth", "reason": "auth_redirect"}
-                if current.scheme == "https" and same_family:
-                    return {"state": "auth", "reason": "billing_redirect"}
+                    if same_provider(current.hostname or "", urlsplit(url).hostname or ""):
+                        return {"state": "auth", "reason": "billing_redirect"}
                 return {"state": "auth", "reason": "outside_provider"}
+            if command["tool"] == "navigate_to_url":
+                # A direct URL must still be an eligible link in the current live DOM.
+                destination = scoped_url(command.get("url"), url)
+                if not destination or not await resolves_publicly(destination):
+                    return {"state": "blocked", "reason": "unsafe_url"}
+                command = command | {"tool": "click_element", "directUrl": destination}
             path_key = hashlib.sha256(frame["url"].encode()).hexdigest()
             if command.get("expectedPath") is not None and command["expectedPath"] != path_key:
                 return {"state": "stale"}
@@ -194,14 +260,18 @@ async def operate_browser(browser_id, url, command=None, target_id=None):
             value = answer.get("result", {}).get("value")
             if isinstance(value, dict) and isinstance(value.get("page"), dict):
                 value["page"]["path"] = path_key
+                public = public_route(frame["url"], url)
+                display = provider_origin(url) + urlsplit(frame["url"]).path
+                value["page"]["url"] = public_route(display, url) or provider_origin(url) + "/"
+                value["page"]["public_route"] = public
             if isinstance(value, dict) and (destination := value.pop("nextUrl", None)):
                 candidate = urlsplit(destination)
                 if (command["tool"] != "click_element" or provider_origin(destination) != provider_origin(url)
-                        or candidate.username is not None or candidate.password is not None or candidate.query or candidate.fragment):
+                        or candidate.username is not None or candidate.password is not None or candidate.query or candidate.fragment
+                        or (command.get("directUrl") and scoped_url(destination, url) != command["directUrl"])):
                     return {"state": "blocked"}
-                navigation = await cdp.command("Page.navigate", {"url": destination}, attached)
-                if navigation.get("errorText"):
-                    return {"state": "error"}
+                if (state := await navigate(cdp, attached, destination)) != "ok":
+                    return {"state": state}
             return value if isinstance(value, dict) else {"state": "stale"}
     except (TimeoutError, OSError, WebSocketException, ValueError, KeyError):
         await disconnect_browser(browser_id)

@@ -1,4 +1,8 @@
 """Server-only transport for H's documented Agents API v2."""
+import logging
+from contextlib import contextmanager
+from contextvars import ContextVar
+from http import HTTPStatus
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -8,6 +12,39 @@ from .config import settings
 from .errors import ApiError
 
 H_HOSTS = {"agp.eu.hcompany.ai", "agp.hcompany.ai"}
+H_TIMEOUT = httpx.Timeout(30.0, connect=10.0)
+logger = logging.getLogger(__name__)
+active_client = ContextVar[httpx.AsyncClient | None]("h_agents_client", default=None)
+
+
+def h_client():
+    return httpx.AsyncClient(timeout=H_TIMEOUT, follow_redirects=False)
+
+
+@contextmanager
+def use_h_client(client):
+    binding = active_client.set(client)
+    try:
+        yield
+    finally:
+        active_client.reset(binding)
+
+
+def error_excerpt(response):
+    # Retain only known response vocabulary. Raw messages can echo tool input or credentials.
+    safe_codes = {"invalid_request", "validation_error", "unauthorized", "forbidden", "not_found",
+                  "rate_limited", "insufficient_credits", "unavailable", "internal_error"}
+    try:
+        reason = HTTPStatus(response.status_code).phrase
+    except ValueError:
+        reason = "Upstream error"
+    try:
+        body = response.json()
+        error = body.get("error", body) if isinstance(body, dict) else None
+        code = error.get("code") if isinstance(error, dict) else None
+    except ValueError:
+        code = None
+    return f"{reason}. {code if isinstance(code, str) and code in safe_codes else '[response text redacted]'}"[:300]
 
 
 def tool(name, description, properties=None, *, required=None):
@@ -21,13 +58,15 @@ ELEMENT = {"element": {"type": "string", "maxLength": 60}}
 TEXT = {"message": {"type": "string", "maxLength": 220}}
 TOOLS = [
     tool("observe_page", "Read the current page, bounded visible subscription evidence and classified temporary controls."),
+    tool("navigate_to_url", "Navigate directly to a billing, subscription, or cancellation URL within the authorised provider domain. Automatically returns the updated page observation.",
+         {"url": {"type": "string", "maxLength": 300}}),
     tool("click_element", "Use a current control classified NAVIGATION or LOCAL_UI_STATE. A successful action returns a fresh observation.", ELEMENT),
     tool("highlight_element", "Highlight an observed element in the provider tab.", ELEMENT),
     tool("scroll_page", "Scroll the provider tab.", {"direction": {"type": "string", "enum": ["up", "down"]}}),
     tool("request_user_input", "Pause for authentication, CAPTCHA, ambiguous actions, or other manual steps.",
-         TEXT | {"reason": {"type": "string", "enum": ["AUTH_REQUIRED", "MANUAL_ONLY_STEP", "NO_CANCELLATION_PATH_FOUND", "UNKNOWN_PAGE_STATE"]}},
+         TEXT | ELEMENT | {"reason": {"type": "string", "enum": ["AUTH_REQUIRED", "MANUAL_ONLY_STEP", "NO_CANCELLATION_PATH_FOUND", "UNKNOWN_PAGE_STATE"]}},
          required=["message"]),
-    tool("request_approval", "Ask the user to review terms and make the final cancellation click themselves.", TEXT),
+    tool("request_approval", "Ask the user to review terms and make the final cancellation click themselves.", TEXT | ELEMENT, required=["message"]),
     tool("verify_cancellation", "Observe the provider page for explicit cancellation evidence."),
 ]
 
@@ -50,6 +89,16 @@ WORKFLOW
 PHASE 1 — OBSERVE AND UNDERSTAND
 
 Start by calling observe_page.
+
+Use direct routes first and browse when needed:
+- If a consequential cancellation or auto-renewal control is visible, summarize the terms and
+  request approval with its current element ID. The customer performs the final click.
+- Otherwise prefer a direct URL from a fresh observation or the verified route already opened
+  by Untangle. Use navigate_to_url for observed safe billing or cancellation links.
+- Follow safe navigation controls without approval. Use click_element or scroll_page when
+  no direct URL works, including when options are inside a menu or modal.
+- Never retry a failed direct route. Navigate, click and scroll return a fresh observation;
+  use it without calling observe_page again unless the result lacks a usable observation.
 
 Use the newest observation_id, page state, classified controls and subscription evidence.
 Some older browser sessions return elements with a navigable flag instead.
@@ -93,7 +142,7 @@ Never invent selectors, links, or element IDs.
 Prefer the shortest safe path that advances the task.
 
 After any meaningful navigation:
-- Observe the page again
+- Read the fresh observation returned by the tool
 - Identify what changed
 - Update the navigation goal
 
@@ -195,8 +244,7 @@ When the final cancellation control is reached:
 
 - Explain what action will occur
 - Summarise visible consequences and fees
-- Highlight the relevant control
-- Request customer approval
+- Request customer approval with the current element ID so the browser highlights it
 
 Under the current Untangle workflow, the customer
 performs the final cancellation click.
@@ -253,11 +301,17 @@ async def h_request(method: str, path: str, body=None, *, key: str | None = None
     headers = {"Authorization": f"Bearer {config.hai_api_key}"}
     if key:
         headers["Idempotency-Key"] = key
+    endpoint = f"/api/v2/{path}"
     try:
-        async with httpx.AsyncClient(timeout=5, follow_redirects=False) as client:
-            response = await client.request(method, f"https://{base.netloc}/api/v2/{path}", json=body, headers=headers)
+        if client := active_client.get():
+            response = await client.request(method, f"https://{base.netloc}{endpoint}", json=body, headers=headers)
+        else:
+            async with h_client() as client:
+                response = await client.request(method, f"https://{base.netloc}{endpoint}", json=body, headers=headers)
     except httpx.RequestError:
         raise ApiError(503, "h_connection", "Could not reach H Agents. Wait a moment and retry.") from None
+    if not response.is_success:
+        logger.warning("H API returned %s for %s %s: %s", response.status_code, method, endpoint, error_excerpt(response))
     if response.status_code in (401, 403):
         raise ApiError(503, "h_auth", "H rejected the API key or this account lacks access to Agents.")
     if response.status_code == 402:
@@ -282,7 +336,6 @@ async def h_request(method: str, path: str, body=None, *, key: str | None = None
 
 
 async def start_h_session(task_id) -> str:
-    await h_request("GET", "agents")
     model = settings().hai_model.strip()
     agent = {"name": "untangle-consumer-advocate", "description": "Guides a customer through subscription cancellation.",
              "instructions": INSTRUCTIONS, "environments": [], "tools": TOOLS}
