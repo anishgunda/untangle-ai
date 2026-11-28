@@ -50,6 +50,7 @@ function LiveWorkspace({ item, initial, requested, children }: {
   const [dialog, setDialog] = useState(requested && item.status === "active" && (!initial || isTerminal(initial.status)));
   const [id, setId] = useState(process.env.NEXT_PUBLIC_UNTANGLE_EXTENSION_ID || "");
   const [connected, setConnected] = useState(false);
+  const [consent, setConsent] = useState(false);
   const [split, setSplit] = useState<boolean | null>(null);
   const [pending, setPending] = useState(false);
   const [held, setHeld] = useState(false);
@@ -134,6 +135,7 @@ function LiveWorkspace({ item, initial, requested, children }: {
 
   async function start(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!consent) return;
     setPending(true);
     setError("");
     try {
@@ -180,6 +182,7 @@ function LiveWorkspace({ item, initial, requested, children }: {
   function launch() {
     markModalTrigger();
     setError("");
+    setConsent(false);
     setDialog(true);
   }
 
@@ -238,11 +241,13 @@ function LiveWorkspace({ item, initial, requested, children }: {
             <input autoComplete="off" value={id} onChange={event => { setId(event.target.value.trim()); setConnected(false); }} required />
             <small>Load the Untangle extension from chrome://extensions and copy its ID.</small>
           </label>}
-          <p className="muted">Selected page details are shared with Untangle and H Company while the agent is active. Sign-in stays on the provider’s page.</p>
+          <p className="muted">During this task the extension reads selected visible text and controls in the provider tab. Untangle shares redacted page details with H Company to guide the cancellation. Sign-in stays on the provider’s site.</p>
+          <label><input type="checkbox" checked={consent} onChange={event => setConsent(event.target.checked)} required /> I agree to share these page details for this cancellation.</label>
+          <p><a className="text-link" href="/privacy" target="_blank" rel="noreferrer">Extension privacy notice</a></p>
           {error && <p className="field-error" role="alert">{error}</p>}
         </div>
         <footer className="modal-footer"><Button onClick={() => setDialog(false)} type="button" disabled={pending}>Go back</Button>
-          <Button type="submit" variant="primary" disabled={pending}>{pending ? "Connecting…" : "Start cancellation"}</Button></footer>
+          <Button type="submit" variant="primary" disabled={pending || !consent}>{pending ? "Connecting…" : "Start cancellation"}</Button></footer>
       </form>
     </Modal>
   </>;

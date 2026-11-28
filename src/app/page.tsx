@@ -103,6 +103,6 @@ export default function Home() {
         <section className="landing-cta"><div><h2>Get your recurring bills in one place.</h2><p>Start with one subscription and build your overview from there.</p></div><Link href="/sign-up" className="landing-button landing-button-primary">Create your account</Link></section>
       </div>
     </main>
-    <footer className="landing-footer"><div className="landing-shell"><Wordmark /><nav aria-label="Footer"><Link href="/sign-in">Sign in</Link><Link href="/sign-up">Sign up</Link></nav></div></footer>
+    <footer className="landing-footer"><div className="landing-shell"><Wordmark /><nav aria-label="Footer"><Link href="/privacy">Privacy</Link><Link href="/sign-in">Sign in</Link><Link href="/sign-up">Sign up</Link></nav></div></footer>
   </div>;
 }
