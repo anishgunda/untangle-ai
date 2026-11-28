@@ -36,7 +36,7 @@ class ControlEvidence(BaseModel):
     id: str = Field(pattern=r"^[a-f0-9-]{36}:\d{1,2}$")
     label: str = Field(max_length=160)
     role: Literal["link", "button", "tab", "menuitem", "summary"]
-    kind: Literal["link", "expand", "tab", "dismiss", "scoped_ui", "unknown"]
+    kind: Literal["link", "expand", "tab", "dismiss", "scoped_ui", "prime_menu", "unknown"]
     destination: str = Field(default="", max_length=240)
     context: str = Field(default="", max_length=240)
     effect_hint: str = Field(default="", max_length=240)
@@ -56,6 +56,8 @@ def classify(control: ControlEvidence) -> ActionClass:
     if (control.kind == "link" and control.role in ("link", "menuitem", "tab") and INFO_ROUTE.search(control.destination)
             and re.fullmatch(r"(?:cancel subscription|cancellation options|cancellation settings|renewal settings)", control.label, re.I)):
         return "SAFE_NAVIGATION"
+    if control.kind == "prime_menu":
+        return "LOCAL_UI_INTERACTION"
     if FINAL.search(words):
         return "FINAL_CANCELLATION"
     if PAYMENT.search(words):

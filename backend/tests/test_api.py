@@ -674,3 +674,11 @@ async def test_extension_ticket_isolation_and_replay(api, monkeypatch):
     assert await allowed(hello | fresh)
     await client.post(path + "/control", headers=owner, json=grant | {"action":"stop"})
     assert (await client.post(path + "/pair", headers=owner, json=grant)).status_code == 409
+
+def test_amazon_starts_at_prime_membership_and_preserves_explicit_links():
+    from untangle.live_browser import provider_destination
+
+    expected = "https://www.amazon.co.uk/gp/subs/primeclub/account/homepage.html"
+    assert provider_destination("https://amazon.co.uk/") == expected
+    assert provider_destination("https://www.amazon.co.uk/prime") == expected
+    assert provider_destination("https://www.amazon.co.uk/gp/video/settings") == "https://www.amazon.co.uk/gp/video/settings"

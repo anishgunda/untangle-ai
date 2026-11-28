@@ -85,3 +85,12 @@ def test_discovery_retains_evidence_without_inventing_currency():
     assert summary["fields"]["next_renewal"]["raw"] == "2027-01-15"
     assert "currency" not in summary["fields"] and "cancellation_terms" not in summary["fields"]
     assert summary["retention_offers"] == [{"raw": "50% offer for 3 months", "source_observation": ID}]
+
+def test_prime_menu_and_final_action_are_classified_separately():
+    from untangle.browser_observation import ControlEvidence, classify
+
+    control = {"id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1", "role": "button"}
+    menu = ControlEvidence(**control, label="Update, Cancel and More", kind="prime_menu")
+    final = ControlEvidence(**control, label="End membership", kind="unknown")
+    assert classify(menu) == "LOCAL_UI_INTERACTION"
+    assert classify(final) == "FINAL_CANCELLATION"

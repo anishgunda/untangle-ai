@@ -32,6 +32,7 @@ async function execute(run: Binding, cmd: Action): Promise<Observation> {
   const inspect = async (command: Action): ReturnType<typeof inspectProvider> => {
     const tab = await chrome.tabs.get(run.tabId);
     if (!tab.url || new URL(tab.url).origin !== run.origin) return {state:"auth", reason:"outside_provider"};
+    if (tab.status === "loading") return {state:"stale"};
     const [value] = await chrome.scripting.executeScript({target:{tabId:run.tabId},func:inspectProvider,args:[run.origin,command]});
     return value?.result ?? {state:"stale"};
   };
@@ -40,13 +41,15 @@ async function execute(run: Binding, cmd: Action): Promise<Observation> {
     const url = providerUrl(result.nextUrl);
     if (!url || url.origin !== run.origin || url.search || url.hash || (direct && url.href !== cmd.url)) return {state:"blocked"};
     await chrome.tabs.update(run.tabId, {url:url.href});
-    for (let i=0; i<20; i++) {
-      const tab = await chrome.tabs.get(run.tabId);
-      if (tab.status === "complete" && tab.url === url.href) break;
-      await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  if ((result.state === "ok" && !result.observation_id) ||
+      (result.state === "stale" && ["observe_page", "verify_cancellation"].includes(cmd.tool))) {
+    for (const delay of [0, 150, 300, 500, 1000, 1500]) {
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+      result = await inspect({id:cmd.id,tool:"observe_page"}).catch(() => ({state:"stale"}));
+      if (result.state !== "stale") break;
     }
   }
-  if (result.state === "ok" && !result.observation_id) result = await inspect({id:cmd.id,tool:"observe_page"});
   return result;
 }
 export async function pair(key: string, run: Binding, ticket: string, workspace: string) {

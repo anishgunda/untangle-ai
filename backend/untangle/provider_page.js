@@ -36,6 +36,9 @@ async function inspectProvider(origin, command) {
     const navigationRegion = 'nav,aside,header,[role=navigation],[role=complementary],[role=banner],[role=menu],[role=menubar],[role=tablist],[aria-label*=settings i],[data-testid*=settings i]';
     const destructiveDialog = /\b(cancel(?:lation)?|delete|payment|checkout|purchase|retention|offer|confirm|security|sign[ -]?in)\b/i;
     const purpose = /\b(membership|subscription|billing|plan|prime|renew|renewal|cancel|cancellation|offer|fee|discount|payment|end|manage|account|sign in|continue|confirm|help|close|dismiss|got it|settings)\b/i;
+    const prime = /^https:\/\/www\.amazon\.(?:co\.uk|com)$/.test(origin);
+    const primeManagement = /^\/(?:gp\/primecentral|gp\/subs\/primeclub\/account\/homepage\.html)\/?$/i;
+    const primeMenuLabel = /^(?:manage(?: my| your)?(?: prime)? membership|update,? cancel(?:,? and more)?)$/i;
     // Follow plain informational links by GET. Action links and forms require the customer.
     function navigation(node) {
         const href = node.getAttribute("href");
@@ -45,6 +48,9 @@ async function inspectProvider(origin, command) {
         const next = URL.parse(href, location.href);
         if (!next) return null;
         const text = label(node);
+        if (prime && next.origin === origin && !next.username && !next.password && primeManagement.test(next.pathname)
+            && /\b(?:prime|membership)\b/i.test(text))
+            return new URL(next.pathname, origin);
         const infoLink = /(?:^|\/)(?:cancellation|renewal)[-_/](?:options|settings|terms|policy|details|overview|help)\/?$/i.test(next.pathname) &&
             /^cancel subscription$/i.test(text);
         if (next.origin !== origin || next.username || next.password || next.search || next.hash || next.pathname.length > 240 ||
@@ -83,6 +89,9 @@ async function inspectProvider(origin, command) {
                 kind = "expand";
             } else if (role === "tab" && node.closest("[role=tablist]")) {
                 kind = "tab";
+            } else if (prime && primeManagement.test(location.pathname) && primeMenuLabel.test(labelText) &&
+                node.hasAttribute("aria-expanded") && (target || node.getAttribute("aria-haspopup") === "menu")) {
+                kind = "prime_menu";
             } else if (node.hasAttribute("aria-expanded") && (target || ["true", "menu"].includes(node.getAttribute("aria-haspopup")))) {
                 kind = "expand";
             } else if (node.getAttribute("aria-haspopup") === "menu" || (region &&
@@ -133,9 +142,9 @@ async function inspectProvider(origin, command) {
                 return { state: "stale" };
             if (expected.action_class === "LOCAL_UI_INTERACTION") {
                 const effect = (current.label + " " + current.effect_hint).replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_/-]/g, " ");
-                if (/\b(cancel(?:lation)?|delete|remove|accept|agree|pay|purchase|buy|checkout|confirm|continue|submit|save|apply|change|update|disable|enable|upgrade|downgrade|subscribe|sign in|sign out|log in|log out|turn off|terminate|unsubscribe|redeem|reset|revoke)\b/i.test(effect))
+                if (current.kind !== "prime_menu" && /\b(cancel(?:lation)?|delete|remove|accept|agree|pay|purchase|buy|checkout|confirm|continue|submit|save|apply|change|update|disable|enable|upgrade|downgrade|subscribe|sign in|sign out|log in|log out|turn off|terminate|unsubscribe|redeem|reset|revoke)\b/i.test(effect))
                     return {state:"blocked"};
-                if (!["dismiss", "expand", "tab", "scoped_ui"].includes(current.kind) || command.directUrl)
+                if (!["dismiss", "expand", "tab", "scoped_ui", "prime_menu"].includes(current.kind) || command.directUrl)
                     return { state: "blocked" };
                 globals.untanglePage?.clear();
                 await clickAndSettle(entry.node);
@@ -160,7 +169,11 @@ async function inspectProvider(origin, command) {
         }
         return { state: "ok" };
     }
-    const priority = (node) => /\b(cancel|cancellation|renewal)\b/i.test(label(node)) ? 2 : Number(!!navigation(node));
+    const priority = (node) => {
+        const text = label(node);
+        if (prime && (primeMenuLabel.test(text) || /^end (?:my |your )?membership$/i.test(text))) return 3;
+        return /\b(cancel|cancellation|renewal)\b/i.test(text) ? 2 : Number(!!navigation(node));
+    };
     const candidates = Array.from(document.querySelectorAll("a[href],button,summary,[role=button],[role=tab],[role=menuitem],[role=link]"))
         .filter(node => visible(node) && (purpose.test(label(node)) || describe(node, "").kind !== "unknown"))
         .sort((left, right) => priority(right) - priority(left)).slice(0, 24);

@@ -66,8 +66,12 @@ def provider_destination(value: str) -> str | None:
     parsed = urlsplit(value)
     if origin.lower() in ("https://grammarly.com", "https://www.grammarly.com", "https://app.grammarly.com"):
         return GRAMMARLY
-    if origin.lower() in ("https://amazon.com", "https://amazon.co.uk"):
-        return f"https://www.{parsed.netloc.lower()}{parsed.path or '/'}"
+    if origin.lower() in {"https://amazon.com", "https://www.amazon.com", "https://amazon.co.uk", "https://www.amazon.co.uk"}:
+        host = "www." + parsed.hostname.removeprefix("www.")
+        path = parsed.path.rstrip("/")
+        if path in {"", "/prime", "/gp/primecentral"}:
+            path = "/gp/subs/primeclub/account/homepage.html"
+        return f"https://{host}{path}"
     return f"{origin.lower()}{parsed.path or '/'}"
 
 
@@ -332,7 +336,7 @@ BLOCK_MESSAGES = {
     "AUTH_REQUIRED": "Complete sign-in or the security check in the live browser.",
     "UNSAFE_EXTERNAL_PAGE": "The browser left the provider. Return to billing when it is safe to do so.",
     "NO_CANCELLATION_PATH_FOUND": "The agent did not find a new route. Open the subscription or cancellation settings in the live browser.",
-    "MANUAL_ONLY_STEP": "Complete the requested step in the live browser.",
+    "MANUAL_ONLY_STEP": "Check the membership settings in the provider pane, then continue.",
     "SESSION_EXPIRED": "The browser session ended. Start a new cancellation.",
     "UNKNOWN_PAGE_STATE": "The browser did not return a usable page. Check it in the live browser.",
 }
@@ -596,6 +600,8 @@ async def poll(db: Tx, owner: Viewer, task_id: UUID, body: Grant):
                                {"phase": "waiting_for_customer", "blockedReason": "MANUAL_ONLY_STEP", "controls": []})
         else:
             reason = args.get("reason")
+            if (run["pageContext"] or {}).get("bridge"):
+                message = None  # Keep unverified model narration out of the activity log.
             if reason not in ("AUTH_REQUIRED", "MANUAL_ONLY_STEP", "NO_CANCELLATION_PATH_FOUND", "UNKNOWN_PAGE_STATE"):
                 reason = "MANUAL_ONLY_STEP"
             task = await mark_waiting(ctx, task, run, reason, message,
