@@ -672,9 +672,17 @@ async def poll(db: Tx, owner: Viewer, task_id: UUID, body: Grant):
             controls = [ControlEvidence.model_validate(entry) for entry in context.get("controls", [])] if fresh(context) else []
             approval_classes = {"FINAL_CANCELLATION", "ACCOUNT_MUTATION", "PAYMENT_MUTATION", "UNKNOWN"}
             selected = next((entry for entry in controls if entry.id == element), None)
+            if name == "request_user_input" and not selected and isinstance(element, str):
+                matches = [entry for entry in controls if entry.label.casefold() == element.strip().casefold()]
+                selected = matches[0] if len(matches) == 1 else None
             if name == "request_user_input" and selected and classify(selected) in SAFE_ACTIONS:
                 attempt = action_signature(run, {"tool": "click_element", "control": selected.model_dump()})
-                if attempt not in context.get("history", []):
+                if args.get("reason") != "AUTH_REQUIRED" and attempt not in context.get("history", []):
+                    if context.get("bridge"):
+                        await save_run(ctx, run, pending={"call": call, "dispatch": {
+                            "id": call["id"], "tool": "click_element", "element": selected.id}})
+                        task = await change(ctx, task, task["status"], "Following the available provider settings link.")
+                        return await view(ctx, task, run)
                     await answer(ctx, run, call, {"state": "blocked", "reason": "use_click_element", "element": selected.id})
                     return await view(ctx, task, run)
             if name == "request_approval":

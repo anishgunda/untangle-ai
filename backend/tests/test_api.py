@@ -6,7 +6,7 @@ import json
 import os
 import secrets
 import time
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from uuid import UUID, uuid4
 
 import httpx
@@ -177,6 +177,8 @@ def test_unknown_provider_receipt_requires_an_explicit_outcome():
 
 @pytest.mark.asyncio
 async def test_paired_extension_requires_the_task_owner_and_uses_the_socket(api, monkeypatch):
+    from untangle import live_browser
+
     client, prefix, _, _ = api
     monkeypatch.setenv("HAI_API_KEY", "fixture-key")
     settings.cache_clear()
@@ -196,6 +198,27 @@ async def test_paired_extension_requires_the_task_owner_and_uses_the_socket(api,
                               json=grant | {"callId": "untrusted", "state": "ok"})).status_code == 409
     ticket = result(await client.post(path + "/pair", headers=owner, json=grant), 200)
     assert len(ticket["ticket"]) == 64
+
+    # H sometimes supplies visible link text when asking for help. The paired
+    # browser can follow a uniquely matched, already observed settings link.
+    async def h_status(*_args):
+        return {"pending_tool_calls": [{"id": "help", "tool_name": "request_user_input",
+            "args": {"message": "Open settings", "element": "Manage subscription", "reason": "NO_CANCELLATION_PATH_FOUND"}}]}
+    monkeypatch.setattr(live_browser, "h_request", h_status)
+    identifier = UUID(task["id"])
+    element = str(uuid4()) + ":0"
+    async with sessions().begin() as db:
+        run = live_browser.LiveBrowserRun
+        context = await db.scalar(select(run.c.pageContext).where(run.c.taskId == identifier))
+        context |= {"at": datetime.now(UTC).isoformat(), "path": "latest", "controls": [{
+            "id": element, "label": "Manage subscription", "role": "link", "kind": "link", "destination": "/billing"}]}
+        await db.execute(update(run).where(run.c.taskId == identifier).values(sessionId="fixture-agent", pageContext=context))
+        await db.execute(update(CancellationTask).where(CancellationTask.c.id == identifier).values(status="running"))
+    polled = result(await client.post(path + "/poll", headers=owner, json=grant), 200)
+    assert polled["status"] == "running" and polled["command"] is None
+    async with sessions().begin() as db:
+        dispatch = await db.scalar(select(run.c.pending).where(run.c.taskId == identifier))
+        assert dispatch["dispatch"] == {"id": "help", "tool": "click_element", "element": element}
 
 
 @pytest.mark.asyncio

@@ -95,8 +95,9 @@ Start by calling observe_page.
 Use direct routes first and browse when needed:
 - If a consequential cancellation or auto-renewal control is visible, summarize the terms and
   request approval with its current element ID. The customer performs the final click.
-- Otherwise prefer a direct URL from a fresh observation or the verified route already opened
-  by Untangle. Use navigate_to_url for observed safe billing or cancellation links.
+- Use navigate_to_url only when a control from the newest observation has a URL field.
+  If the control has no URL field and is SAFE_NAVIGATION, use click_element with its exact id.
+  The tab may already be at the verified billing route when the task starts.
 - Follow safe navigation controls without approval. Use click_element or scroll_page when
   no direct URL works, including when options are inside a menu or modal.
 - Never retry a failed direct route. Navigate, click and scroll return a fresh observation;
