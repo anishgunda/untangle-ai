@@ -168,6 +168,11 @@ try {
     });
     await send({type:"probe",...fields});
     await invoke("control",{action:"ready"});
+    const review = await waitFor("waiting_for_login");
+    assert.equal(review.blockedReason,"REVIEW_DESTINATION");
+    assert.equal(new URL(provider.url()).origin,fixtureOrigin);
+    await send({type:"probe",...fields});
+    await invoke("control",{action:"ready"});
     const pending=await waitFor("waiting_for_approval");
     await provider.waitForURL("**/manage.html");
     assert.equal(await provider.evaluate(() => sessionStorage.getItem("untangle-visible-action")), "yes");

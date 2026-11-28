@@ -573,6 +573,9 @@ async def test_real_extension_fixture(api, monkeypatch):
         command = body["tool_req"]["id"]
         if command == "first":
             assert any(entry["label"] == "Billing" for entry in body["result"]["controls"])
+            next_call = {"id": "external", "tool_name": "navigate_to_url", "args": {"url": "https://one.google.com"}}
+        elif command == "external":
+            assert body["result"] == {"state": "waiting_for_customer", "reason": "review_destination"}
             next_call = {"id": "handoff", "tool_name": "request_user_input",
                          "args": {"reason": "MANUAL_ONLY_STEP", "message": "Open billing manually."}}
         elif command == "handoff":
@@ -685,3 +688,10 @@ def test_amazon_starts_at_prime_membership_and_preserves_explicit_links():
     assert provider_destination("https://amazon.co.uk/") == expected
     assert provider_destination("https://www.amazon.co.uk/prime") == expected
     assert provider_destination("https://www.amazon.co.uk/gp/video/settings") == "https://www.amazon.co.uk/gp/video/settings"
+
+
+def test_gemini_uses_the_documented_google_one_settings_page():
+    from untangle.live_browser import provider_destination
+
+    assert provider_destination("https://gemini.google.com/app") == "https://one.google.com/settings"
+    assert provider_destination("https://gemini.google.com.example.org/app") == "https://gemini.google.com.example.org/app"

@@ -110,8 +110,16 @@ async def serve(socket: WebSocket):
                             await live.save_run(ctx, run, pageContext=context | {"sent": command["id"],
                                 "history": (context.get("history", []) + [signature])[-40:]})
                     if not command:
-                        await live.change(ctx, task, task["status"], "Skipped a blocked or outdated action. The provider page did not move.")
-                        await live.answer(ctx, run, pending["call"], {"state": "blocked", "reason": reason})
+                        attempted = pending["dispatch"]
+                        selected = next((entry for entry in context.get("controls", [])
+                                         if entry["id"] == attempted.get("element")), None)
+                        ambiguous = reason == "blocked" and selected and live.classify(live.ControlEvidence.model_validate(selected)) == "UNKNOWN"
+                        if ambiguous or reason == "unsafe_url":
+                            await live.answer(ctx, run, pending["call"], {"state": "waiting_for_customer", "reason": "review_destination"})
+                            await live.mark_waiting(ctx, task, run, "REVIEW_DESTINATION")
+                        else:
+                            await live.change(ctx, task, task["status"], "Skipped a blocked or outdated action. The provider page did not move.")
+                            await live.answer(ctx, run, pending["call"], {"state": "blocked", "reason": reason})
                 elif request.get("type") == "pull":
                     command = None
                 else:

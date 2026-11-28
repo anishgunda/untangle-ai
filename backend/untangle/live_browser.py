@@ -64,6 +64,8 @@ def provider_destination(value: str) -> str | None:
     if origin == FIXTURE and not config.live_browser_local_fixture:
         return None
     parsed = urlsplit(value)
+    if origin.lower() == "https://gemini.google.com":
+        return "https://one.google.com/settings"
     if origin.lower() in ("https://grammarly.com", "https://www.grammarly.com", "https://app.grammarly.com"):
         return GRAMMARLY
     if origin.lower() in {"https://amazon.com", "https://www.amazon.com", "https://amazon.co.uk", "https://www.amazon.co.uk"}:
@@ -336,6 +338,7 @@ BLOCK_MESSAGES = {
     "AUTH_REQUIRED": "Complete sign-in or the security check in the live browser.",
     "UNSAFE_EXTERNAL_PAGE": "The browser left the provider. Return to billing when it is safe to do so.",
     "NO_CANCELLATION_PATH_FOUND": "The agent did not find a new route. Open the subscription or cancellation settings in the live browser.",
+    "REVIEW_DESTINATION": "Review the next step in the provider pane before continuing.",
     "MANUAL_ONLY_STEP": "Check the membership settings in the provider pane, then continue.",
     "SESSION_EXPIRED": "The browser session ended. Start a new cancellation.",
     "UNKNOWN_PAGE_STATE": "The browser did not return a usable page. Check it in the live browser.",
@@ -617,6 +620,9 @@ async def poll(db: Tx, owner: Viewer, task_id: UUID, body: Grant):
     elif command and (name != "navigate_to_url" or run["browserMode"] == "cloud" or (run["pageContext"] or {}).get("bridge")) and (task["status"] != "verifying" or name in {"verify_cancellation", "observe_page"}):
         if name == "navigate_to_url" and not public_route(command["url"], task["providerUrl"]):
             # Answer immediately. Persisting the pending call would retain an untrusted URL.
+            if (run["pageContext"] or {}).get("bridge"):
+                await answer(ctx, run, call, {"state": "waiting_for_customer", "reason": "review_destination"})
+                return await view(ctx, await mark_waiting(ctx, task, run, "REVIEW_DESTINATION"), run)
             await answer(ctx, run, call, {"state": "blocked", "reason": "unsafe_url"})
             return await view(ctx, task, run)
         await save_run(ctx, run, pending={"call": call, "dispatch": command})
@@ -727,7 +733,7 @@ def subscription_context(body):
 
 
 def account_context(body):
-    return body.page.account_visible or subscription_context(body)
+    return body.page.account_visible or subscription_context(body) or has_cancellation_control(body)
 
 
 async def record_observation(ctx, task, run, body, action=None, *, resumed=False):

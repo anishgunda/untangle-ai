@@ -23,10 +23,11 @@ const phases: Record<string, string> = {
   verification: "Verification in progress",
 };
 const manualMessages: Record<string, string> = {
+  REVIEW_DESTINATION: "Check the link or control in the provider pane. If you choose to continue, take the next step there, return to the provider page if needed, and select Check and continue. Use Stop to end the task.",
   AUTH_REQUIRED: "Finish signing in or complete the security check in the live browser.",
   UNSAFE_EXTERNAL_PAGE: "The browser is outside the provider site. Finish any sign-in, then return to billing.",
   NO_CANCELLATION_PATH_FOUND: "The agent could not find a new path. Open the subscription or cancellation settings in the live browser.",
-  MANUAL_ONLY_STEP: "Follow the latest instruction in Agent activity.",
+  MANUAL_ONLY_STEP: "Review the current provider page and take the next step if you want to continue.",
   UNKNOWN_PAGE_STATE: "Check the page in the live browser, then continue.",
 };
 
@@ -295,7 +296,7 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
         {!cloud && split === false && <span className="muted">Your provider is open in a separate Chrome tab.</span>}</div>
       {(task.status === "waiting_for_login" || task.status === "paused") && <section className="approval-card">
         <h2>{task.status === "paused" ? "You have control" : "Continue on the provider page"}</h2>
-        <p>{task.status === "waiting_for_login" && cloud
+        <p>{task.status === "waiting_for_login" && (cloud || task.paired)
           ? manualMessages[task.blockedReason ?? ""] || "Complete the step shown in the live browser. Untangle will check the page before resuming."
           : "Complete any sign-in, security check or manual step directly with the provider. Resume when you’re ready."}</p>
         {task.status === "waiting_for_login" && <div className="agent-actions">
