@@ -32,7 +32,7 @@ mkdirSync(output, { recursive: true });
 execFileSync(process.execPath, [require.resolve("typescript/bin/tsc"), "-p", resolve(directory, "tsconfig.json"), "--outDir", output], { stdio: "inherit" });
 writeFileSync(resolve(output, "config.js"), "export const apps = " + JSON.stringify(apps) + ";\nexport const localFixture = " + !store + ";");
 const manifest = {
-  manifest_version: 3, name: "Untangle AI", version: "0.3.0", description: "Connects Untangle to your provider tab.",
+  manifest_version: 3, name: "Untangle AI", version: "0.3.1", description: "Connects Untangle to your provider tab.",
   minimum_chrome_version: "116", incognito: "not_allowed",
   background: {service_worker: "worker.js", type: "module"},
   externally_connectable: {matches: patterns(apps)},

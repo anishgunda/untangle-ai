@@ -5,7 +5,7 @@ import { hostPattern, providerUrl } from "./provider.js";
 
 type Run = {
   tabId: number; openerId: number; app: string; origin: string; capability: string;
-  expiresAt: number; split: boolean; suspended: boolean; closed?: boolean;
+  expiresAt: number; suspended: boolean; closed?: boolean;
   reused?: boolean; reusedSplitId?: number;
 };
 const prefix = "task:";
@@ -74,7 +74,9 @@ async function handle(msg: Record<string, unknown>, sender: ExternalSender, app:
   if (msg.type === "start" && url) {
     if (prior) {
       if (prior.closed || prior.expiresAt <= Date.now()) throw Error("The provider tab is closed or expired. Stop the task and start again.");
-      return { split: prior.split, connected: connected(key) };
+      const provider = await chrome.tabs.get(prior.tabId);
+      const split = (provider.splitViewId ?? -1) >= 0 && provider.splitViewId === tab.splitViewId;
+      return { split, connected: connected(key) };
     }
     const expiresAt = Date.parse(text(msg.expiresAt));
     if (!Number.isFinite(expiresAt) || expiresAt <= Date.now() || expiresAt > Date.now() + 16 * 60_000) throw Error("The task grant expired.");
@@ -95,12 +97,19 @@ async function handle(msg: Record<string, unknown>, sender: ExternalSender, app:
         reusedSplitId = await chrome.tabs.createSplit(pair).catch(() => undefined);
         split = reusedSplitId !== undefined;
       }
+    } else if (chrome.tabs.createSplit && (tab.splitViewId ?? -1) < 0) {
+      try {
+        providerTab = await chrome.tabs.create({ ...params, active: false, splitWithTabId: opener });
+        split = (providerTab.splitViewId ?? -1) >= 0;
+      } catch {
+        providerTab = await chrome.tabs.create({ ...params, active: false });
+      }
     } else {
       providerTab = await chrome.tabs.create({ ...params, active: false });
     }
     if (providerTab.id === undefined) throw Error("Chrome did not return a provider tab.");
     await write(key, { tabId: providerTab.id, openerId: opener, app, origin: url.origin, capability,
-      expiresAt, split, reused, reusedSplitId, suspended: false });
+      expiresAt, reused, reusedSplitId, suspended: false });
     chrome.alarms.create(key, { when: expiresAt });
     return { split };
   }

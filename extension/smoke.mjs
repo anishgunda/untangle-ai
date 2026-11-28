@@ -82,12 +82,16 @@ try {
   const fields = {taskId:task.id,capability:task.capability};
   const binding = {type:"start",...fields,url:fixtureOrigin+"/sign-in.html",expiresAt:task.expiresAt || new Date(Date.now()+300000).toISOString()};
   const opened = await send(binding);
-  assert.equal(typeof opened.split,"boolean");
+  assert.equal(opened.split, identity.splitSupported, "Starting a task should open the provider beside Untangle when Chrome supports Split View");
   const provider = context.pages().find(candidate => candidate !== page) ?? await context.waitForEvent("page");
   await provider.waitForURL(fixtureOrigin+"/sign-in.html");
   await assert.rejects(send({type:"execute",...fields,command:{id:"bad",tool:"observe_page"}}),/authenticated extension bridge/);
   await send({type:"focus",...fields});
   if (!integrated) {
+    if (opened.split) await worker.evaluate(async () => {
+      const tabs = await chrome.tabs.query({url:"http://127.0.0.1:4173/*"});
+      await chrome.tabs.unsplit(tabs[0].splitViewId);
+    });
     await provider.goto(fixtureOrigin + "/");
     await provider.evaluate(() => { document.body.style.background = "rgb(34, 128, 72)"; });
     const devtools = await context.newCDPSession(provider);

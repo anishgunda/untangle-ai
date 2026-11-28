@@ -52,7 +52,10 @@ export function AccountCancellation({ item, requested, children }: {
     </>;
   }
   if (!lookup.data) return null;
-  return <LiveWorkspace key={item.id} initial={lookup.data.task} item={item} providerUrl={lookup.data.providerUrl ?? item.website}
+  const previous = lookup.data.task;
+  const initial = previous && (isTerminal(previous.status) || (previous.paired && Date.parse(previous.expiresAt) > Date.now()))
+    ? previous : null;
+  return <LiveWorkspace key={item.id} initial={initial} item={item} providerUrl={lookup.data.providerUrl ?? item.website}
     browserMode={lookup.data.browserMode} requested={requested}>{children}</LiveWorkspace>;
 }
 
@@ -197,7 +200,7 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
         setError(cause instanceof Error ? cause.message : "Live cancellation could not continue.");
       }
     }
-    timeout = window.setTimeout(() => void loop(), 2000);
+    timeout = window.setTimeout(() => void loop(), status === "starting" ? 0 : 2000);
     return () => { abort.abort(); window.clearTimeout(timeout); };
   }, [cloud, connected, held, id, pending, refresh, status, taskId, update]);
 
@@ -284,7 +287,7 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
     : task?.outcome === "scheduled" ? "The provider confirmed your membership ends at the end of its term. Renewal is off."
     : "The provider confirmed your subscription will not renew.";
   return <>
-    {task && !terminal ? <div className="cancellation-layout in-app-cancellation">
+    {task && !terminal ? <div className={split && !cloud ? undefined : "cancellation-layout in-app-cancellation"}>
       <section className="panel agent-panel local-cancellation" aria-label="Live cancellation">
       <div className="agent-header"><span className="soft-icon tone-violet"><Sparkles size={19} /></span>
         <div><h1 ref={header} tabIndex={-1}>Cancellation workspace</h1><p className="muted">{item.provider} · {connection}</p></div></div>
@@ -328,7 +331,7 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
         <Button variant="ghost" onClick={() => void control("stop")} disabled={pending}>Stop</Button>
       </footer>
       </section>
-      {task.paired && <ProviderMirror key={task.id + task.status} task={task} extension={id} />}
+      {task.paired && split !== true && <ProviderMirror key={task.id + task.status} task={task} extension={id} />}
       {cloud && <section className="panel in-app-browser" aria-label="Live browser">
         <header className="in-app-browser-heading"><h2>Live browser</h2>{manual && preview.data && <a className="text-link" href={preview.data.url} target="_blank" rel="noopener noreferrer">Open in new tab</a>}<span className="muted">{manual ? "You have control" : "Agent view"}</span></header>
         {preview.data && !previewDisconnected ? <iframe ref={frame} title={item.provider + " live browser"} src={preview.data.url}

@@ -12,6 +12,9 @@ Pairing uses a short-lived, single-use ticket that binds the signed-in account, 
 
 ## Inspect and take over
 
+Chrome 155+ opens the provider beside Untangle automatically when native Split View is available. Chrome opens a separate provider tab if it cannot split the window. The view-only mirror is available in that fallback.
+
+
 - Open the provider tab, click the Untangle toolbar icon, and select **Share this tab with Untangle** in the side panel. Back in the dashboard, select **Watch provider tab**. Chrome supplies the video directly to the dashboard tab. FastAPI and H receive structured page evidence only.
 - The dashboard labels live video and frozen snapshots separately. If capture is unavailable or Chrome stops supplying frames, use **Open provider tab**. Provider interaction, including sign-in, MFA and final confirmation, happens in that tab.
 - After sign-in or a security check, select **Check and continue**. The extension reads the provider page again before H resumes. After making the final click, select **I confirmed on the provider site**. Untangle updates the subscription only after reading a recognizable provider receipt.

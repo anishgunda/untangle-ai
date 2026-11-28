@@ -622,6 +622,14 @@ async def test_extension_ticket_isolation_and_replay(api, monkeypatch):
     extension, secret = "a" * 32, secrets.token_hex(32)
     task = result(await client.post(base, headers=owner, json={"subscriptionId": item["id"], "pairing": {
         "extension": extension, "instance": bridge.digest(secret)}}), 200)
+    # An unfinished task from the rollback must not be resumed as a paired task.
+    async with sessions().begin() as db:
+        await db.execute(update(bridge.live.LiveBrowserRun).where(
+            bridge.live.LiveBrowserRun.c.taskId == UUID(task["id"])).values(pageContext=None))
+    previous = task
+    task = result(await client.post(base, headers=owner, json={"subscriptionId": item["id"], "pairing": {
+        "extension": extension, "instance": bridge.digest(secret)}}), 200)
+    assert task["paired"] and task["id"] != previous["id"]
     path = base + "/" + task["id"]
     grant = {"capability": task["capability"]}
     assert (await client.post(path + "/pair", headers=other, json=grant)).status_code == 404

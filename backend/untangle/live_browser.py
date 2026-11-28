@@ -266,15 +266,20 @@ async def start(db: Tx, owner: Viewer, body: Start):
         raise ApiError(409, "provider_unavailable", message)
     if item["status"] != "active" or not item["autoRenew"]:
         raise ApiError(409, "already_cancelled", "This subscription is cancelled or already has renewal disabled.")
-    existing = await active_task(ctx, item["id"])
-    if existing:
-        return await view(ctx, *(await run_for(ctx, existing)))
-    at = now()
     mode = "extension" if body.pairing else browser_mode(destination)
     if mode == "extension" and not body.pairing:
         raise ApiError(409, "pair_required", "Pair the Untangle extension to start this task.")
     if body.pairing and origin_for(destination) != FIXTURE and not scoped_url(origin_for(destination) + "/", destination):
         raise ApiError(400, "invalid_origin", "Choose a public HTTPS provider website.")
+    existing = await active_task(ctx, item["id"])
+    if existing:
+        task, run = await run_for(ctx, existing, lock=True)
+        bridge = (run["pageContext"] or {}).get("bridge")
+        if not body.pairing or (bridge and run["expiresAt"] > now() and
+                                all(bridge.get(key) == value for key, value in body.pairing.model_dump().items())):
+            return await view(ctx, task, run)
+        await stop(ctx, task, run)
+    at = now()
     domain = urlsplit(destination).hostname
     cached = await get_cached_cancel_url(db, domain) if mode == "cloud" and scoped_url(destination, destination) else None
     task = (await db.execute(insert(CancellationTask).values(
