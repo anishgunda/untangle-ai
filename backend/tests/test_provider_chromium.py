@@ -116,6 +116,21 @@ async def test_provider_flows_in_chromium(tmp_path, monkeypatch):
         await user_interaction(target, "document.querySelector('#billing > button').click()")
         receipt = await observe(target)
         assert evidence_outcome("https://billing.example.com", receipt["evidence"])[0] == "renewal_disabled"
+
+        target = await load("/spa.html")
+        spa = await observe(target)
+        assert await click(target, spa, "Close sidebar") == "ok"
+        assert await click(target, spa, "Open profile menu") == "stale"
+        profile = await observe(target)
+        assert await click(target, profile, "Open profile menu") == "ok"
+        menu = await observe(target)
+        assert await click(target, menu, "Settings") == "ok"
+        settings = await observe(target)
+        assert settings["page"]["path"] != menu["page"]["path"]
+        assert await click(target, settings, "Billing") == "ok"
+        billing = await observe(target)
+        for label in ("Delete account", "Update payment method", "Turn off auto-renew", "Continue"):
+            assert await click(target, billing, label) == "blocked"
     finally:
         await cloud_browser.close_connections()
         browser.terminate()

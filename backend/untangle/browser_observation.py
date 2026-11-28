@@ -9,12 +9,14 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field
 
-ActionClass = Literal["READ_ONLY", "NAVIGATION", "LOCAL_UI_STATE", "ACCOUNT_MUTATION",
+ActionClass = Literal["READ_ONLY", "NAVIGATION", "LOCAL_UI_STATE", "SAFE_NAVIGATION", "LOCAL_UI_INTERACTION",
+                      "ACCOUNT_MUTATION", "PAYMENT_MUTATION",
                       "FINAL_CANCELLATION", "AUTHENTICATION", "UNKNOWN"]
-SAFE_ACTIONS = {"NAVIGATION", "LOCAL_UI_STATE"}
-FINAL = re.compile(r"\b(?:cancel|end|terminate|unsubscribe|stop renewal|turn off|disable)\b", re.I)
-MUTATION = re.compile(r"\b(?:delete|remove|buy|purchase|checkout|accept|agree|subscribe|upgrade|downgrade|reactivate|save|pay|change|update)\b", re.I)
-LOGIN = re.compile(r"\b(?:sign[ -]?in|log[ -]?in|authenticate|verify identity|password|security check)\b", re.I)
+SAFE_ACTIONS = {"SAFE_NAVIGATION", "LOCAL_UI_INTERACTION"}
+FINAL = re.compile(r"\b(?:cancel|end|terminate|unsubscribe|stop (?:auto[ -]?)?renew\w*|turn off|disable)\b", re.I)
+PAYMENT = re.compile(r"\b(?:pay|purchase|buy|checkout|place order|add (?:a )?(?:card|payment method)|(?:change|update|edit|remove|submit) (?:\w+ ){0,2}(?:payment|card|bank|billing))\b", re.I)
+MUTATION = re.compile(r"\b(?:delete|remove|accept|agree|subscribe|upgrade|downgrade|reactivate|save|change|update|submit|apply|enable|reset|revoke|disconnect|pause|resume)\b", re.I)
+LOGIN = re.compile(r"\b(?:sign[ -]?(?:in|out)|log[ -]?(?:in|out)|authenticate|verify identity|password|security check|mfa|captcha)\b", re.I)
 NAVIGATION = re.compile(r"\b(?:account|settings|membership|subscription|billing|plans?|benefits|help|cancellation)\b", re.I)
 INFO_ROUTE = re.compile(r"(?:^|/)(?:cancellation|renewal)[-_/](?:options|settings|terms|policy|details|overview|help)/?$", re.I)
 
@@ -34,9 +36,10 @@ class ControlEvidence(BaseModel):
     id: str = Field(pattern=r"^[a-f0-9-]{36}:\d{1,2}$")
     label: str = Field(max_length=160)
     role: Literal["link", "button", "tab", "menuitem", "summary"]
-    kind: Literal["link", "expand", "tab", "dismiss", "unknown"]
+    kind: Literal["link", "expand", "tab", "dismiss", "scoped_ui", "unknown"]
     destination: str = Field(default="", max_length=240)
     context: str = Field(default="", max_length=240)
+    effect_hint: str = Field(default="", max_length=240)
     action_class: ActionClass = "UNKNOWN"
 
 
@@ -46,25 +49,26 @@ class FieldEvidence(BaseModel):
 
 
 def classify(control: ControlEvidence) -> ActionClass:
-    words = f"{control.label} {control.context} {re.sub(r'[/_-]', ' ', control.destination)}"
+    hints = re.sub(r"([a-z])([A-Z])", r"\1 \2", control.effect_hint)
+    words = re.sub(r"[/_.-]", " ", f"{control.label} {control.destination} {hints}")
     if LOGIN.search(words):
         return "AUTHENTICATION"
-    if (control.kind == "link" and control.role == "link" and INFO_ROUTE.search(control.destination)
+    if (control.kind == "link" and control.role in ("link", "menuitem", "tab") and INFO_ROUTE.search(control.destination)
             and re.fullmatch(r"(?:cancel subscription|cancellation options|cancellation settings|renewal settings)", control.label, re.I)):
-        return "NAVIGATION"
+        return "SAFE_NAVIGATION"
     if FINAL.search(words):
         return "FINAL_CANCELLATION"
+    if PAYMENT.search(words):
+        return "PAYMENT_MUTATION"
     if MUTATION.search(words):
         return "ACCOUNT_MUTATION"
-    if control.kind == "link" and control.role == "link" and NAVIGATION.search(words):
+    if control.kind == "link" and control.role in ("link", "menuitem", "tab") and NAVIGATION.search(words):
         if re.fullmatch(r"(?:/[A-Za-z0-9][A-Za-z0-9._-]*)+/?", control.destination):
-            return "NAVIGATION"
-    if control.kind == "expand" and control.role in ("button", "summary") and NAVIGATION.search(words):
-        return "LOCAL_UI_STATE"
-    if control.kind == "tab" and control.role == "tab" and NAVIGATION.search(words):
-        return "LOCAL_UI_STATE"
-    if control.kind == "dismiss" and re.fullmatch(r"close|dismiss|got it|close dialog", control.label, re.I):
-        return "LOCAL_UI_STATE"
+            return "SAFE_NAVIGATION"
+    if re.search(r"\b(?:confirm|continue|proceed|yes|done|ok|next)\b", control.label, re.I):
+        return "UNKNOWN"
+    if control.kind in ("expand", "tab", "scoped_ui", "dismiss"):
+        return "LOCAL_UI_INTERACTION"
     return "UNKNOWN"
 
 
@@ -115,7 +119,7 @@ def url_hostname(origin):
 
 def fingerprint(page, lines, controls, facts):
     source = [page.origin, page.path, page.title, lines,
-              [(control.label, control.role, control.kind, control.destination, control.context) for control in controls],
+              [(control.label, control.role, control.kind, control.destination, control.context, control.effect_hint) for control in controls],
               [(fact.label, fact.value) for fact in facts]]
     return hashlib.sha256(json.dumps(source, ensure_ascii=False).encode()).hexdigest()
 

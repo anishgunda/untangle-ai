@@ -262,6 +262,7 @@ async def operate_browser(browser_id, url, command=None, target_id=None):
                 "contextId": world["executionContextId"],
                 "expression": "(() => {" + INSPECT + "\nreturn inspectProvider(..." + args + ");})()",
                 "returnByValue": True,
+                "awaitPromise": True,
             }, attached)
             value = answer.get("result", {}).get("value")
             if isinstance(value, dict) and isinstance(value.get("page"), dict):

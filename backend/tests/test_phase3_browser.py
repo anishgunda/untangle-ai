@@ -66,7 +66,7 @@ async def test_external_oauth_provenance_pauses_then_ready_requires_account_evid
 @pytest.mark.asyncio
 async def test_direct_navigation_blocks_unsafe_and_returns_fresh_controls(monkeypatch):
     item = ControlEvidence(id=ID + ":0", role="link", kind="link", label="Cancel subscription", destination="/cancellation-options")
-    assert classify(item) == "NAVIGATION"
+    assert classify(item) == "SAFE_NAVIGATION"
     context = {"at": datetime.now(UTC).isoformat(), "path": "before", "controls": [item.model_dump()]}
     run = {"pageContext": context, "browserSessionId": "browser", "browserTargetId": "tab", "pending": {"call": {"id": "move"}}}
     command = {"tool": "navigate_to_url", "id": "move", "url": LINK}

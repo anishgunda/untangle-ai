@@ -1,4 +1,4 @@
-function inspectProvider(origin, command) {
+async function inspectProvider(origin, command) {
     // This function is serialized by Chrome. It only uses the isolated world of the task tab.
     if (location.origin !== origin)
         return { state: "auth", reason: "outside_provider" };
@@ -25,14 +25,23 @@ function inspectProvider(origin, command) {
     const date = /\b(?:19|20)\d{2}-\d{2}-\d{2}\b/;
     const redact = (value) => value.replace(/\b(?:19|20)\d{2}-\d{2}-\d{2}\b|[^\s@]+@[^\s@]+|https?:\/\/\S+|(?:\d[ .()-]?){7,}|\b(?:password|passcode|token|otp|secret)\s*[:=]\s*\S+/gi,
         match => date.test(match) && match.length === 10 ? match : "[redacted]").replace(/\s+/g, " ").trim();
-    const label = (node) => redact(node.getAttribute("aria-label") || node.innerText || "").slice(0, 160);
-    const purpose = /\b(membership|subscription|billing|plan|prime|renew|renewal|cancel|cancellation|offer|fee|discount|payment|end|manage|account|sign in|continue|confirm|help|close|dismiss|got it)\b/i;
+    const label = (node) => {
+        const references = (node.getAttribute("aria-labelledby") || "").split(/\s+/)
+            .map(id => document.getElementById(id)?.textContent).filter(Boolean).join(" ");
+        return redact(references || node.getAttribute("aria-label") || node.innerText?.trim() ||
+            node.getAttribute("title") || node.querySelector("svg title")?.textContent || "").slice(0, 160);
+    };
+    const navigationRegion = 'nav,aside,header,[role=navigation],[role=complementary],[role=banner],[role=menu],[role=menubar],[role=tablist],[aria-label*=settings i],[data-testid*=settings i]';
+    const destructiveDialog = /\b(cancel(?:lation)?|delete|payment|checkout|purchase|retention|offer|confirm|security|sign[ -]?in)\b/i;
+    const purpose = /\b(membership|subscription|billing|plan|prime|renew|renewal|cancel|cancellation|offer|fee|discount|payment|end|manage|account|sign in|continue|confirm|help|close|dismiss|got it|settings)\b/i;
     // Follow plain informational links by GET. Action links and forms require the customer.
     function navigation(node) {
-        if (!(node instanceof HTMLAnchorElement) || !node.href || node.download || node.target ||
+        const href = node.getAttribute("href");
+        if (!href || node.hasAttribute("download") || node.hasAttribute("target") ||
             node.closest("form") || node.hasAttribute("onclick"))
             return null;
-        const next = new URL(node.href);
+        const next = URL.parse(href, location.href);
+        if (!next) return null;
         const text = label(node);
         const infoLink = /(?:^|\/)(?:cancellation|renewal)[-_/](?:options|settings|terms|policy|details|overview|help)\/?$/i.test(next.pathname) &&
             /^cancel subscription$/i.test(text);
@@ -44,33 +53,67 @@ function inspectProvider(origin, command) {
     }
     function describe(node, id) {
         const labelText = label(node);
-        const dialog = node.closest("dialog[open]");
+        const dialog = node.closest('dialog[open],[role="dialog"],[role="alertdialog"]');
         const ariaRole = node.getAttribute("role");
-        const role = node instanceof HTMLAnchorElement ? "link" : node.matches("summary") ? "summary"
-            : (ariaRole === "tab" || ariaRole === "menuitem" ? ariaRole : "button");
-        const target = document.getElementById(node.getAttribute("aria-controls") || "");
-        const safeButton = node instanceof HTMLButtonElement && !node.disabled && node.getAttribute("aria-disabled") !== "true" &&
-            !node.form && !node.hasAttribute("formaction");
-        let context = "";
+        const role = ["link", "tab", "menuitem", "button"].includes(ariaRole) ? ariaRole :
+            node instanceof HTMLAnchorElement ? "link" : node.matches("summary") ? "summary" : "button";
+        const region = node.closest(navigationRegion);
+        const targetId = node.getAttribute("aria-controls") || "";
+        const target = document.getElementById(targetId);
+        const safeControl = node instanceof HTMLElement && !node.matches(":disabled,input,select,textarea") &&
+            !node.closest('[aria-disabled="true"], form,[contenteditable="true"]') && !node.form &&
+            !node.hasAttribute("formaction") && !node.hasAttribute("target") &&
+            !node.closest("[href],[data-href],[data-url],[data-destination]");
+        const dialogTitle = dialog ? label(dialog.querySelector("h1,h2,h3,[role=heading]") || dialog) : "";
+        const context = dialogTitle || (region ? label(region).slice(0, 100) : "");
+        const effect_hint = redact([node.id, targetId, node.getAttribute("name"), node.getAttribute("data-testid"),
+            node.getAttribute("data-action")].filter(Boolean).join(" ")).slice(0, 240);
         let kind = "unknown";
         let destination = "";
-        if (role === "link" && navigation(node)) {
+        const link = ["link", "menuitem", "tab"].includes(role) && navigation(node);
+        if (link && !node.closest('[aria-disabled="true"]')) {
             kind = "link";
-            destination = navigation(node).pathname;
-        } else if (role === "summary" && node.parentElement instanceof HTMLDetailsElement) {
-            kind = "expand";
-        } else if (safeButton && role === "tab" && target?.getAttribute("role") === "tabpanel" &&
-            node.closest("[role=tablist]") && node.getAttribute("aria-selected") === "false") {
-            kind = "tab";
-            context = label(node.closest("[role=tablist]"));
-        } else if (safeButton && node.getAttribute("aria-expanded") === "false" &&
-            target && ["menu", "listbox", "navigation"].includes(target.getAttribute("role") || "")) {
-            kind = "expand";
-        } else if (safeButton && dialog && /^(close|dismiss|got it|close dialog)$/i.test(labelText)) {
-            kind = "dismiss";
-            context = label(dialog.querySelector("h1,h2,h3,[role=heading]") || dialog);
+            destination = link.pathname;
+        } else if (safeControl && (!dialog || dialog.getAttribute("role") !== "alertdialog" && !destructiveDialog.test(dialogTitle))) {
+            if (dialog && /^(close(?: dialog| modal| popup)?|dismiss|got it)$/i.test(labelText)) {
+                kind = "dismiss";
+            } else if (node.matches("summary") && node.parentElement instanceof HTMLDetailsElement) {
+                kind = "expand";
+            } else if (role === "tab" && node.closest("[role=tablist]")) {
+                kind = "tab";
+            } else if (node.hasAttribute("aria-expanded") && (target || ["true", "menu"].includes(node.getAttribute("aria-haspopup")))) {
+                kind = "expand";
+            } else if (node.getAttribute("aria-haspopup") === "menu" || (region &&
+                (["tab", "menuitem"].includes(role) || (role === "link" || role === "button") &&
+                    (node.matches('button,[role="button"],[role="link"]') && labelText)))) {
+                kind = "scoped_ui";
+            }
         }
-        return { id, label: labelText, role, kind, destination, context };
+        return { id, label: labelText, role, kind, destination, context, effect_hint };
+    }
+    async function clickAndSettle(node) {
+        // Catch client-side renders and route changes without waiting for background traffic.
+        await new Promise(resolve => {
+            let quiet;
+            const done = () => {
+                observer.disconnect();
+                clearTimeout(deadline);
+                clearTimeout(quiet);
+                resolve();
+            };
+            const observer = new MutationObserver(() => {
+                clearTimeout(quiet);
+                quiet = setTimeout(done, 125);
+            });
+            observer.observe(document.documentElement, {
+                subtree: true, childList: true, attributes: true, characterData: true,
+                attributeFilter: ["hidden", "open", "aria-expanded", "aria-selected", "aria-busy", "data-state"],
+            });
+            const deadline = setTimeout(done, 650);
+            const dialog = node.closest("dialog[open]");
+            if (describe(node, "").kind === "dismiss" && dialog) dialog.close();
+            else node.click();
+        });
     }
     if (command.tool === "scroll_page") {
         window.scrollBy({ top: (command.direction === "up" ? -1 : 1) * Math.round(innerHeight * 0.76), behavior: "instant" });
@@ -86,16 +129,14 @@ function inspectProvider(origin, command) {
             const expected = command.control;
             if (!expected || Object.keys(current).some(key => current[key] !== expected[key]))
                 return { state: "stale" };
-            if (expected.action_class === "LOCAL_UI_STATE") {
+            if (expected.action_class === "LOCAL_UI_INTERACTION") {
+                if (!["dismiss", "expand", "tab", "scoped_ui"].includes(current.kind) || command.directUrl)
+                    return { state: "blocked" };
                 globals.untanglePage?.clear();
-                if (current.kind === "dismiss") entry.node.closest("dialog[open]").close();
-                else if (current.kind === "expand" && entry.node.matches("summary"))
-                    entry.node.parentElement.open = true;
-                else if (current.kind === "expand" || current.kind === "tab") entry.node.click();
-                else return { state: "blocked" };
+                await clickAndSettle(entry.node);
                 return { state: "ok" };
             }
-            if (expected.action_class !== "NAVIGATION")
+            if (expected.action_class !== "SAFE_NAVIGATION")
                 return { state: "blocked" };
             const next = navigation(entry.node);
             if (!next)
@@ -115,9 +156,8 @@ function inspectProvider(origin, command) {
         return { state: "ok" };
     }
     const priority = (node) => /\b(cancel|cancellation|renewal)\b/i.test(label(node)) ? 2 : Number(!!navigation(node));
-    const candidates = Array.from(document.querySelectorAll("a[href],button,summary,[role=button],[role=tab],[role=menuitem]"))
-        .filter(node => visible(node) && purpose.test(label(node)) &&
-            (!node.closest("header, footer") || !["unknown", "dismiss"].includes(describe(node, "").kind)))
+    const candidates = Array.from(document.querySelectorAll("a[href],button,summary,[role=button],[role=tab],[role=menuitem],[role=link]"))
+        .filter(node => visible(node) && (purpose.test(label(node)) || describe(node, "").kind !== "unknown"))
         .sort((left, right) => priority(right) - priority(left)).slice(0, 24);
     const snapshot = crypto.randomUUID();
     globals.untanglePage = new Map();

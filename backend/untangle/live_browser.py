@@ -127,7 +127,7 @@ class BrowserResult(Grant):
                 "page": self.page.model_dump(exclude={"path"}),
                 "controls": [{"id": control.id, "label": clean(control.label), "role": control.role,
                               "action_class": control.action_class,
-                              **({"url": destination} if control.action_class == "NAVIGATION" and (destination := public_route(
+                              **({"url": destination} if control.action_class == "SAFE_NAVIGATION" and (destination := public_route(
                                   self.page.origin + control.destination, self.page.origin)) else {})} for control in self.controls],
                 "subscription": discover(self.facts, self.observation_id, origin=self.page.origin, offers=self.offers),
             }
@@ -356,7 +356,7 @@ def browser_command(run, command, provider=None):
             return None, "repeated_url"
         control = next((entry for entry in context.get("controls", []) if entry.get("destination") and
                         provider_origin(provider) + entry["destination"] == url), None)
-        if not control or classify(ControlEvidence.model_validate(control)) != "NAVIGATION":
+        if not control or classify(ControlEvidence.model_validate(control)) != "SAFE_NAVIGATION":
             return None, "unsafe_url"
         command = command | {"element": control["id"], "url": url}
     if command["tool"] in ("click_element", "highlight_element", "navigate_to_url"):
@@ -389,7 +389,7 @@ async def observe_after(browser_id, url, command, target):
 
 
 def has_cancellation_control(body):
-    return any(entry.id.startswith(body.observation_id + ":") and entry.kind == "unknown"
+    return any(entry.id.startswith(body.observation_id + ":")
                and classify(entry) == "FINAL_CANCELLATION" and re.search(
                    r"\b(?:subscription|membership|plan|cancellation|renewal|auto[ -]?renew)\b", entry.label, re.I)
                for entry in body.controls)
@@ -541,8 +541,13 @@ async def poll(db: Tx, owner: Viewer, task_id: UUID, body: Grant):
             context = run["pageContext"] or {}
             element = args.get("element")
             controls = [ControlEvidence.model_validate(entry) for entry in context.get("controls", [])] if fresh(context) else []
-            approval_classes = {"FINAL_CANCELLATION", "ACCOUNT_MUTATION", "UNKNOWN"}
+            approval_classes = {"FINAL_CANCELLATION", "ACCOUNT_MUTATION", "PAYMENT_MUTATION", "UNKNOWN"}
             selected = next((entry for entry in controls if entry.id == element), None)
+            if name == "request_user_input" and selected and classify(selected) in SAFE_ACTIONS:
+                attempt = action_signature(run, {"tool": "click_element", "control": selected.model_dump()})
+                if attempt not in context.get("history", []):
+                    await answer(ctx, run, call, {"state": "blocked", "reason": "use_click_element", "element": selected.id})
+                    return await view(ctx, task, run)
             if name == "request_approval":
                 if element is None:
                     selected = next((entry for entry in controls if classify(entry) == "FINAL_CANCELLATION"), None)

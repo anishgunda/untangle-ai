@@ -1,0 +1,20 @@
+<!doctype html>
+<title>Account workspace</title>
+<header>
+  <button onclick="document.querySelector('aside').hidden = true"><svg width="16" height="16"><title>Close sidebar</title></svg></button>
+  <button aria-haspopup="menu" onclick="document.querySelector('[role=menu]').hidden = false">Open profile menu</button>
+  <div role="menu" hidden><div role="menuitem" tabindex="0" onclick="openSettings()">Settings</div></div>
+</header>
+<aside>Workspace navigation</aside>
+<main><h1>Workspace</h1></main>
+<script>
+function openSettings() {
+    setTimeout(() => {
+        history.pushState({}, "", "/settings");
+        document.querySelector("main").innerHTML = '<nav aria-label="Settings"><div role="tablist"><button role="tab" onclick="openBilling()">Billing</button></div></nav>';
+    }, 80);
+}
+function openBilling() {
+    document.querySelector("main").innerHTML = '<nav aria-label="Billing settings"><button>Delete account</button><button>Update payment method</button><button>Turn off auto-renew</button><button>Continue</button></nav>';
+}
+</script>

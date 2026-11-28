@@ -9,13 +9,22 @@ ID = "84de6786-b773-45e1-918b-f4f78830e58d"
 
 
 @pytest.mark.parametrize(("label", "role", "kind", "destination", "expected"), [
-    ("Manage subscription", "link", "link", "/account/billing", "NAVIGATION"),
-    ("Cancellation options", "link", "link", "/account/cancellation-options", "NAVIGATION"),
-    ("Account menu", "button", "expand", "", "LOCAL_UI_STATE"),
-    ("Billing tab", "tab", "tab", "", "LOCAL_UI_STATE"),
-    ("Dismiss", "button", "dismiss", "", "LOCAL_UI_STATE"),
+    ("Manage subscription", "link", "link", "/account/billing", "SAFE_NAVIGATION"),
+    ("Cancellation options", "link", "link", "/account/cancellation-options", "SAFE_NAVIGATION"),
+    ("Account menu", "button", "expand", "", "LOCAL_UI_INTERACTION"),
+    ("Billing tab", "tab", "tab", "", "LOCAL_UI_INTERACTION"),
+    ("Dismiss", "button", "dismiss", "", "LOCAL_UI_INTERACTION"),
     ("Cancel subscription", "button", "expand", "", "FINAL_CANCELLATION"),
     ("Accept offer", "button", "tab", "", "ACCOUNT_MUTATION"),
+    ("Close sidebar", "button", "scoped_ui", "", "LOCAL_UI_INTERACTION"),
+    ("Open profile menu", "button", "scoped_ui", "", "LOCAL_UI_INTERACTION"),
+    ("Settings", "menuitem", "scoped_ui", "", "LOCAL_UI_INTERACTION"),
+    ("Expand account dropdown", "button", "expand", "", "LOCAL_UI_INTERACTION"),
+    ("Manage subscription", "button", "scoped_ui", "", "LOCAL_UI_INTERACTION"),
+    ("Delete account", "menuitem", "scoped_ui", "", "ACCOUNT_MUTATION"),
+    ("Update payment method", "button", "scoped_ui", "", "PAYMENT_MUTATION"),
+    ("Turn off auto-renew", "button", "scoped_ui", "", "FINAL_CANCELLATION"),
+    ("Continue", "button", "scoped_ui", "", "UNKNOWN"),
     ("Sign in", "link", "link", "/signin", "AUTHENTICATION"),
     ("Billing details", "button", "unknown", "", "UNKNOWN"),
     ("Manage subscription", "link", "link", "/cancel", "FINAL_CANCELLATION"),
@@ -28,7 +37,7 @@ def test_classifies_observed_controls(label, role, kind, destination, expected):
 
 def test_freshness_and_mutation_gate():
     control = ControlEvidence(id=ID + ":0", label="Cancel subscription", role="button", kind="unknown",
-                              action_class="NAVIGATION")
+                              action_class="SAFE_NAVIGATION")
     context = {"at": datetime.now(UTC).isoformat(), "path": "hashed-path", "controls": [control.model_dump()]}
     run = {"pageContext": context}
     click = {"id": "call", "tool": "click_element", "element": control.id}

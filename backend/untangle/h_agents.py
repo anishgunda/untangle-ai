@@ -60,7 +60,7 @@ TOOLS = [
     tool("observe_page", "Read the current page, bounded visible subscription evidence and classified temporary controls."),
     tool("navigate_to_url", "Navigate directly to a billing, subscription, or cancellation URL within the authorised provider domain. Automatically returns the updated page observation.",
          {"url": {"type": "string", "maxLength": 300}}),
-    tool("click_element", "Use a current control classified NAVIGATION or LOCAL_UI_STATE. A successful action returns a fresh observation.", ELEMENT),
+    tool("click_element", "Click a permitted, non-destructive UI or navigation control such as links, tabs, account menus, settings buttons, sidebar toggles, modal close buttons, or subscription management controls. Automatically return an updated page observation. Sensitive account changes require customer approval.", ELEMENT),
     tool("highlight_element", "Highlight an observed element in the provider tab.", ELEMENT),
     tool("scroll_page", "Scroll the provider tab.", {"direction": {"type": "string", "enum": ["up", "down"]}}),
     tool("request_user_input", "Pause for authentication, CAPTCHA, ambiguous actions, or other manual steps.",
@@ -101,11 +101,17 @@ Use direct routes first and browse when needed:
   use it without calling observe_page again unless the result lacks a usable observation.
 
 Use the newest observation_id, page state, classified controls and subscription evidence.
-Some older browser sessions return elements with a navigable flag instead.
-Use click_element only for NAVIGATION or LOCAL_UI_STATE, or a legacy navigable link.
-For any other control, highlight it and ask the customer for the specific manual step.
-After clicking or scrolling, use the returned observation before planning the next action.
-If the tool reports a stale control, observe again before asking to use it.
+Use click_element for SAFE_NAVIGATION and LOCAL_UI_INTERACTION or a legacy navigable link.
+Open account and profile menus, toggle sidebars, switch tabs, open Settings and Billing,
+expand subscription controls, and dismiss informational popups yourself.
+Your objective is to reach the final cancellation confirmation independently.
+Use the fresh observation after each click or scroll. Observe again only when it is
+missing or stale. Reassess failed clicks and avoid repeating actions without page progress.
+Ask the customer only for authentication, MFA, CAPTCHA, genuine decisions, consent for
+account changes, ambiguous high-impact actions, or controls still inaccessible after
+bounded recovery attempts. Highlight the final control through request_approval.
+The customer performs the final click. Then use verify_cancellation and report success
+only with explicit supporting evidence.
 When asking the customer for help, use the tool's reason that matches the observed block.
 
 Examine:
