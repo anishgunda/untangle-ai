@@ -214,7 +214,7 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
         await refresh();
       }
     } catch (cause) {
-      setHeld(true);
+      if (action !== "ready" && action !== "open_billing") setHeld(true);
       setError(cause instanceof Error ? cause.message : "The browser control failed.");
     } finally {
       setPending(false);
@@ -241,8 +241,13 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
         {!cloud && split === false && <span className="muted">Your provider is open in a separate Chrome tab.</span>}</div>
       {(task.status === "waiting_for_login" || task.status === "paused") && <section className="approval-card">
         <h2>{task.status === "paused" ? "You have control" : "Continue on the provider page"}</h2>
-        <p>Complete any sign-in, security check or manual step directly with the provider. Resume when you’re ready.</p>
-        {task.status === "waiting_for_login" && <Button variant="primary" onClick={() => void control("ready")} disabled={pending}>I’m ready</Button>}
+        <p>{task.status === "waiting_for_login" && cloud
+          ? "Complete the step shown in the live browser. Untangle will check the page before resuming."
+          : "Complete any sign-in, security check or manual step directly with the provider. Resume when you’re ready."}</p>
+        {task.status === "waiting_for_login" && <div className="agent-actions">
+          <Button variant="primary" onClick={() => void control("ready")} disabled={pending}>{cloud ? "Check and continue" : "I’m ready"}</Button>
+          {cloud && <Button onClick={() => void control("open_billing")} disabled={pending}>Return to billing</Button>}
+        </div>}
       </section>}
       {task.approval && <section className="approval-card"><h2><ShieldCheck size={18} /> Review cancellation</h2>
         <p>{task.approval.message}</p><p>Make the final cancellation click on the provider’s website. Then tell Untangle to check the result.</p>

@@ -12,7 +12,7 @@ type Runtime = {
   lastError?: { message?: string };
   sendMessage: <T>(id: string, message: object, callback: (result?: BrowserReply<T>) => void) => void;
 };
-export type Control = "pause" | "resume" | "take_control" | "ready" | "approve" | "stop";
+export type Control = "pause" | "resume" | "take_control" | "ready" | "open_billing" | "approve" | "stop";
 
 export function browserMessage<T>(id: string, message: object): Promise<T> {
   return new Promise((resolve, reject) => {

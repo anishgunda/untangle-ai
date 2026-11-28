@@ -1,4 +1,5 @@
 """Authenticated coordination for a single customer-controlled provider tab."""
+import asyncio
 import re
 from datetime import timedelta
 from secrets import compare_digest, token_hex
@@ -58,7 +59,7 @@ def provider_destination(value: str) -> str | None:
     if origin == FIXTURE and not config.live_browser_local_fixture:
         return None
     parsed = urlsplit(value)
-    if origin.lower() in ("https://grammarly.com", "https://www.grammarly.com"):
+    if origin.lower() in ("https://grammarly.com", "https://www.grammarly.com", "https://app.grammarly.com"):
         return GRAMMARLY
     if origin.lower() in ("https://amazon.com", "https://amazon.co.uk"):
         return f"https://www.{parsed.netloc.lower()}{parsed.path or '/'}"
@@ -101,6 +102,7 @@ class Element(Input):
 class BrowserResult(Grant):
     callId: str = Field(max_length=150)
     state: Literal["ok", "blocked", "auth", "stale", "error"]
+    reason: Literal["outside_provider", "billing_redirect"] | None = None
     lines: list[Annotated[str, Field(max_length=220)]] = Field(default_factory=list, max_length=24)
     elements: list[Element] = Field(default_factory=list, max_length=40)
     evidence: list[Annotated[str, Field(max_length=220)]] = Field(default_factory=list, max_length=8)
@@ -113,7 +115,7 @@ class BrowserResult(Grant):
 
 
 class Control(Grant):
-    action: Literal["pause", "resume", "take_control", "ready", "approve", "stop"]
+    action: Literal["pause", "resume", "take_control", "ready", "open_billing", "approve", "stop"]
     approvalId: UUID | None = None
 
 
@@ -406,7 +408,9 @@ async def apply_observation(ctx, task, run, body):
     if not pending or pending["call"]["id"] != body.callId or task["status"] not in ("running", "verifying"):
         raise ApiError(409, "stale_call", "The browser action is no longer authorized.")
     if body.state == "auth":
-        task = await change(ctx, task, "waiting_for_login", "Complete sign-in or the security check on the provider page.",
+        message = ("The browser left the subscription website. Finish signing in or return to the billing page."
+                   if body.reason else "Complete sign-in or the security check on the provider page.")
+        task = await change(ctx, task, "waiting_for_login", message,
                             pausedFrom=task["status"])
         return await view(ctx, task, run)
     confirmed = (task["status"] == "verifying" and body.state == "ok" and
@@ -416,6 +420,31 @@ async def apply_observation(ctx, task, run, body):
     if confirmed:
         task = await verify(ctx, task, run, body.evidence)
     return await view(ctx, task, run)
+
+
+async def check_ready(task, run, grant):
+    browser_id, target_id = run["browserSessionId"], run["browserTargetId"]
+    if not browser_id or not target_id:
+        raise ApiError(409, "browser_not_ready", "The in-app browser is still opening.")
+    url = task["providerUrl"]
+    probe = {"id": "ready-check", "tool": "observe_page"}
+    result = await operate_browser(browser_id, url, probe, target_id)
+    if result.get("reason") == "billing_redirect":
+        await operate_browser(browser_id, url, {"tool": "open_billing"}, target_id)
+        result = await operate_browser(browser_id, url, probe, target_id)
+    if result.get("state") == "stale" or result.get("reason") == "billing_redirect":
+        await asyncio.sleep(0.35)
+        result = await operate_browser(browser_id, url, probe, target_id)
+    if result.get("reason") == "billing_redirect":
+        raise ApiError(409, "page_not_ready", "The billing page is still opening. Let it finish, then continue.")
+    if result.get("reason") == "outside_provider":
+        raise ApiError(409, "outside_provider", "This tab is still outside the provider’s billing site. Finish signing in, then select Return to billing.")
+    if result.get("state") == "auth":
+        raise ApiError(409, "sign_in_pending", "The provider still shows sign-in or a security check. Finish it in the live browser before resuming.")
+    if result.get("state") != "ok":
+        raise ApiError(409, "page_not_ready", "The billing page is still loading. Wait for it to open, then try again.")
+    pending = run["pending"]
+    return BrowserResult.model_validate(result | {"capability": grant, "callId": pending["call"]["id"] if pending else probe["id"]})
 
 
 @router.post("/{task_id}/control")
@@ -435,10 +464,20 @@ async def control(db: Tx, owner: Viewer, task_id: UUID, body: Control):
             task = await change(ctx, task, "paused", "Browser controls paused. You can use the provider tab manually.", pausedFrom=status)
         elif action == "resume" and status == "paused":
             task = await change(ctx, task, task["pausedFrom"] or "running", "Resumed browser controls.", pausedFrom=None)
+        elif action == "open_billing" and status == "waiting_for_login" and run["browserMode"] == "cloud":
+            if not run["browserSessionId"] or not run["browserTargetId"]:
+                raise ApiError(409, "browser_not_ready", "The in-app browser is still opening.")
+            await operate_browser(run["browserSessionId"], task["providerUrl"], {"tool": "open_billing"}, run["browserTargetId"])
+            task = await change(ctx, task, status, "Returned to the provider’s billing page. Check the page before resuming.")
         elif action == "ready" and status == "waiting_for_login":
+            fresh = await check_ready(task, run, body.capability) if run["browserMode"] == "cloud" else None
+            message = "Provider page checked. Continuing toward the cancellation controls." if fresh else "Customer is ready. Reading the page again."
+            task = await change(ctx, task, task["pausedFrom"] or "running", message, pausedFrom=None)
             if pending:
-                await answer(ctx, run, pending["call"], {"state": "ready", "observe_again": True})
-            task = await change(ctx, task, task["pausedFrom"] or "running", "Customer is ready. Reading the page again.", pausedFrom=None)
+                if fresh and pending["call"]["tool_name"] in ("observe_page", "verify_cancellation"):
+                    return await apply_observation(ctx, task, run, fresh)
+                response = {"state": "ready", "observation": fresh.observation()} if fresh else {"state": "ready", "observe_again": True}
+                await answer(ctx, run, pending["call"], response)
         elif action == "approve" and status == "waiting_for_approval" and pending:
             approval = (await db.execute(update(AgentApproval).where(*approval_scope(ctx, task_id),
                 AgentApproval.c.id == body.approvalId, AgentApproval.c.decision == "pending")

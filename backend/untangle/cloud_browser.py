@@ -149,7 +149,7 @@ async def operate_browser(browser_id, url, command=None, target_id=None):
                 if not target_id:
                     raise ApiError(502, "browser_page", "The remote browser did not open a tab.")
             attached = (await cdp.command("Target.attachToTarget", {"targetId": target_id, "flatten": True}))["sessionId"]
-            if command is None:
+            if command is None or command["tool"] == "open_billing":
                 navigation = await cdp.command("Page.navigate", {"url": url}, attached)
                 if navigation.get("errorText"):
                     raise ApiError(502, "browser_navigation", "The remote browser could not open the provider page.")
@@ -157,6 +157,13 @@ async def operate_browser(browser_id, url, command=None, target_id=None):
             frame = (await cdp.command("Page.getFrameTree", session=attached))["frameTree"]["frame"]
             if frame["url"] == "about:blank":
                 return {"state": "stale"}
+            if provider_origin(frame["url"]) != provider_origin(url):
+                current = urlsplit(frame["url"])
+                if (provider_origin(url) == "https://account.grammarly.com" and
+                        provider_origin(frame["url"]) == "https://app.grammarly.com" and
+                        current.path.rstrip("/") in ("", "/docs")):
+                    return {"state": "auth", "reason": "billing_redirect"}
+                return {"state": "auth", "reason": "outside_provider"}
             world = await cdp.command("Page.createIsolatedWorld", {
                 "frameId": frame["id"], "worldName": "untangle-provider",
             }, attached)

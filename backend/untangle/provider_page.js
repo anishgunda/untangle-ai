@@ -1,6 +1,10 @@
 function inspectProvider(origin, command) {
     // This function is serialized by Chrome. It only uses the isolated world of the task tab.
-    if (location.origin !== origin || /\/(?:ap\/|auth|login|sign[-_]?in|captcha|challenge|verification)(?:[/?-]|$)/i.test(location.pathname)) {
+    if (location.origin !== origin)
+        return { state: "auth", reason: "outside_provider" };
+    if (document.readyState === "loading")
+        return { state: "stale" };
+    if (/\/(?:auth|login|sign[-_]?in|captcha|challenge|verification)(?:[./-]|$)/i.test(location.pathname)) {
         return { state: "auth" };
     }
     const visible = (element) => {
@@ -8,11 +12,12 @@ function inspectProvider(origin, command) {
         return !element.closest("[hidden],[inert],[aria-hidden=true]") && element.getClientRects().length > 0 &&
             style.visibility === "visible" && style.opacity !== "0" && style.display !== "none";
     };
-    const sensitive = 'input[type=password],input[autocomplete=one-time-code],input[autocomplete=current-password],input[autocomplete=username],iframe[src*="captcha"],iframe[title*="challenge" i],[id*="captcha" i]';
+    const sensitive = 'input[type=password],input[autocomplete=one-time-code],input[autocomplete=current-password],form iframe[src*="captcha"],[role=dialog] iframe[src*="captcha"],iframe[title*="challenge" i]';
     if (Array.from(document.querySelectorAll(sensitive)).some(visible))
         return { state: "auth" };
     const headings = Array.from(document.querySelectorAll("h1,h2,[role=alert]")).filter(visible);
-    if (headings.some(element => /^(sign in|log in|verify your identity|security check|enter.*code|are you a robot)\b/i.test(element.textContent?.trim() ?? ""))) {
+    if (headings.some(element => !element.closest("header, footer, nav") &&
+        /^(sign in|log in|verify your identity|security check|enter.*code|are you a robot)\b/i.test(element.textContent?.trim() ?? ""))) {
         return { state: "auth" };
     }
     const globals = globalThis;
@@ -60,8 +65,10 @@ function inspectProvider(origin, command) {
         }
         return { state: "ok" };
     }
+    const priority = (node) => /\b(cancel|cancellation|renewal)\b/i.test(label(node)) ? 2 : Number(!!navigation(node));
     const candidates = Array.from(document.querySelectorAll("a[href],button,[role=button]"))
-        .filter(node => visible(node) && !node.closest("header, footer") && purpose.test(label(node))).slice(0, 24);
+        .filter(node => visible(node) && purpose.test(label(node)) && (!node.closest("header, footer") || navigation(node)))
+        .sort((left, right) => priority(right) - priority(left)).slice(0, 24);
     const snapshot = crypto.randomUUID();
     globals.untanglePage = new Map();
     const elements = candidates.map((node, index) => {

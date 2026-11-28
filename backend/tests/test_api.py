@@ -192,6 +192,12 @@ async def test_cloud_cancellation_needs_no_extension_and_keeps_manual_handoff(ap
     answered = []
     operated = []
     released = []
+    ready_checks = iter([
+        {"state": "auth"},
+        {"state": "auth", "reason": "outside_provider"},
+        {"state": "auth", "reason": "billing_redirect"},
+        {"state": "ok", "lines": ["Subscription settings"]},
+    ])
 
     async def create():
         return "browser-fixture"
@@ -202,6 +208,10 @@ async def test_cloud_cancellation_needs_no_extension_and_keeps_manual_handoff(ap
         if command is None:
             return "target-fixture"
         assert target_id == "target-fixture"
+        if command["tool"] == "open_billing":
+            return "target-fixture"
+        if command["id"] == "ready-check":
+            return next(ready_checks)
         if command["tool"] == "observe_page":
             return {"state": "auth"}
         return {"state": "ok", "evidence": ["Your subscription will not renew."]}
@@ -255,7 +265,19 @@ async def test_cloud_cancellation_needs_no_extension_and_keeps_manual_handoff(ap
     assert len(operated) == 2 and not answered
     assert (await poll())["status"] == "waiting_for_login"
     assert len(operated) == 2
-    await client.post(path + "/control", headers=headers, json=grant | {"action": "ready"})
+    ready = grant | {"action": "ready"}
+    response = await client.post(path + "/control", headers=headers, json=ready)
+    assert response.status_code == 409 and response.json()["error"]["code"] == "sign_in_pending"
+    assert not answered
+    response = await client.post(path + "/control", headers=headers, json=ready)
+    assert response.status_code == 409 and response.json()["error"]["code"] == "outside_provider"
+    assert (await poll())["status"] == "waiting_for_login" and not answered
+    response = await client.post(path + "/control", headers=headers, json=grant | {"action": "open_billing"})
+    assert result(response, 200)["status"] == "waiting_for_login" and not answered
+    response = await client.post(path + "/control", headers=headers, json=ready)
+    assert result(response, 200)["status"] == "running"
+    assert answered[0]["result"]["lines"] == ["Subscription settings"]
+    assert [command["tool"] for command in operated if command][-3:] == ["observe_page", "open_billing", "observe_page"]
     approval = (await poll())["approval"]
     assert approval and not released
     response = await client.post(path + "/control", headers=headers, json=grant | {"action": "approve", "approvalId": approval["id"]})
@@ -270,6 +292,7 @@ async def test_cloud_cancellation_needs_no_extension_and_keeps_manual_handoff(ap
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("website", "destination"), [
     ("https://grammarly.com/", "https://account.grammarly.com/subscription"),
+    ("https://app.grammarly.com/", "https://account.grammarly.com/subscription"),
     ("https://billing.example.org/manage", "https://billing.example.org/manage"),
     ("http://billing.example.org/manage", None),
     ("", None),
