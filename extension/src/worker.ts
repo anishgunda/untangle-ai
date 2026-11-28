@@ -1,10 +1,11 @@
+import {connected, disconnect, instance, pair, probe} from "./bridge.js";
 import { apps } from "./config.js";
-import { inspectProvider, type Command, type Observation } from "./page.js";
+
 import { hostPattern, providerUrl } from "./provider.js";
 
 type Run = {
   tabId: number; openerId: number; app: string; origin: string; capability: string;
-  expiresAt: number; split: boolean; suspended: boolean; closed?: boolean; answers: Record<string, Observation>;
+  expiresAt: number; split: boolean; suspended: boolean; closed?: boolean;
   reused?: boolean; reusedSplitId?: number;
 };
 const prefix = "task:";
@@ -14,26 +15,15 @@ const text = (value: unknown): string => typeof value === "string" ? value : "";
 const read = async (key: string) => (await chrome.storage.session.get(key))[key] as Run | undefined;
 const write = (key: string, run: Run) => chrome.storage.session.set({ [key]: run });
 
-function commandFrom(value: unknown): Command {
-  if (!value || typeof value !== "object") throw Error("Invalid browser action.");
-  const cmd = value as Record<string, unknown>;
-  if (!/^[\w:.-]{1,150}$/.test(text(cmd.id))) throw Error("Invalid browser action ID.");
-  const id = text(cmd.id);
-  const tool = cmd.tool;
-  if (tool === "observe_page" || tool === "verify_cancellation") return { id, tool };
-  if ((tool === "click_element" || tool === "highlight_element") && /^[a-f0-9-]{36}:\d{1,2}$/.test(text(cmd.element))) {
-    return { id, tool, element: text(cmd.element) };
-  }
-  if (tool === "scroll_page" && (cmd.direction === "up" || cmd.direction === "down")) return { id, tool, direction: cmd.direction };
-  throw Error("This browser action is unavailable.");
-}
-
 async function close(key: string, run: Run) {
   if (!run.closed && !run.reused) await chrome.tabs.remove(run.tabId).catch(() => undefined);
   if (!run.closed && run.reusedSplitId !== undefined) {
     const tab = await chrome.tabs.get(run.tabId).catch(() => null);
     if (tab?.splitViewId === run.reusedSplitId) await chrome.tabs.unsplit?.(run.reusedSplitId).catch(() => undefined);
   }
+  disconnect(key);
+  await chrome.storage.session.remove(key + "/issued");
+  await chrome.storage.session.remove("mirror:" + key.slice(5));
   await chrome.storage.session.remove(key);
   await chrome.alarms.clear(key);
 }
@@ -55,7 +45,7 @@ async function existingProviderTab(url: URL, opener: ChromeTab) {
 async function handle(msg: Record<string, unknown>, sender: ExternalSender, app: string) {
   const tab = sender.tab!;
   const opener = tab.id!;
-  if (msg.type === "ping") return { splitSupported: typeof chrome.tabs.createSplit === "function", dynamicProviders: true, reuseProviderTab: true };
+  if (msg.type === "ping") return { instance: await instance(), splitSupported: typeof chrome.tabs.createSplit === "function", dynamicProviders: true, reuseProviderTab: true };
   const needsProvider = msg.type === "start" || msg.type === "permission";
   const url = needsProvider ? providerUrl(text(msg.url)) : null;
   if (needsProvider && (!url || (url.protocol !== "https:" && !["localhost", "127.0.0.1"].includes(new URL(app).hostname)))) {
@@ -63,7 +53,7 @@ async function handle(msg: Record<string, unknown>, sender: ExternalSender, app:
   }
   if (url && msg.type === "permission") {
     if (await chrome.permissions.contains({ origins: [hostPattern(url)] })) return { permission: true };
-    const target = new URL(chrome.runtime.getURL("permissions.html"));
+    const target = new URL(new URL("permissions.html", chrome.runtime.getURL(chrome.runtime.getManifest().background.service_worker)).href);
     target.searchParams.set("origin", url.origin);
     await chrome.windows.create({ url: target.href, type: "popup", width: 390, height: 360 });
     return { permission: false };
@@ -84,7 +74,7 @@ async function handle(msg: Record<string, unknown>, sender: ExternalSender, app:
   if (msg.type === "start" && url) {
     if (prior) {
       if (prior.closed || prior.expiresAt <= Date.now()) throw Error("The provider tab is closed or expired. Stop the task and start again.");
-      return { split: prior.split };
+      return { split: prior.split, connected: connected(key) };
     }
     const expiresAt = Date.parse(text(msg.expiresAt));
     if (!Number.isFinite(expiresAt) || expiresAt <= Date.now() || expiresAt > Date.now() + 16 * 60_000) throw Error("The task grant expired.");
@@ -96,29 +86,44 @@ async function handle(msg: Record<string, unknown>, sender: ExternalSender, app:
     const reused = msg.reuseProviderTab === true;
     if (reused) {
       providerTab = await existingProviderTab(url, tab);
+      const assigned = Object.entries(await chrome.storage.session.get()).some(([key,value]) =>
+        /^task:[a-f0-9-]{36}$/.test(key) && !(value as Run).closed && (value as Run).tabId === providerTab.id);
+      if (assigned) throw Error("That provider tab is already assigned to another cancellation.");
       if (chrome.tabs.createSplit && chrome.tabs.unsplit && Math.abs(tab.index - providerTab.index) === 1) {
         const providerId = providerTab.id!;
         const pair: [number, number] = tab.index < providerTab.index ? [opener, providerId] : [providerId, opener];
         reusedSplitId = await chrome.tabs.createSplit(pair).catch(() => undefined);
         split = reusedSplitId !== undefined;
       }
-    } else if (typeof chrome.tabs.createSplit === "function") {
-      try {
-        providerTab = await chrome.tabs.create({ ...params, active: false, splitWithTabId: opener });
-        split = (providerTab.splitViewId ?? -1) >= 0;
-      } catch {
-        providerTab = await chrome.tabs.create({ ...params, active: true });
-      }
     } else {
-      providerTab = await chrome.tabs.create({ ...params, active: true });
+      providerTab = await chrome.tabs.create({ ...params, active: false });
     }
     if (providerTab.id === undefined) throw Error("Chrome did not return a provider tab.");
     await write(key, { tabId: providerTab.id, openerId: opener, app, origin: url.origin, capability,
-      expiresAt, split, reused, reusedSplitId, suspended: false, answers: {} });
+      expiresAt, split, reused, reusedSplitId, suspended: false });
     chrome.alarms.create(key, { when: expiresAt });
     return { split };
   }
   if (!prior || prior.closed || prior.expiresAt <= Date.now()) throw Error("The provider tab is closed or expired.");
+  if (msg.type === "pair") {
+    await pair(key,prior,text(msg.ticket),text(msg.workspace));
+    return {};
+  }
+  if (msg.type === "probe") { await probe(key); return {}; }
+  if (msg.type === "tabState") {
+    const tab = await chrome.tabs.get(prior.tabId);
+    return {provider:prior.origin, authorized:!!tab.url && new URL(tab.url).origin === prior.origin, loading:tab.status === "loading"};
+  }
+  if (msg.type === "mirror") {
+    const provider = await chrome.tabs.get(prior.tabId);
+    if (prior.suspended || provider.status === "loading" || !provider.url || new URL(provider.url).origin !== prior.origin) {
+      throw Error("Open the provider tab to complete this step.");
+    }
+    const token = (await chrome.storage.session.get("mirror:" + task))["mirror:" + task] as {stream:string;until:number} | undefined;
+    await chrome.storage.session.remove("mirror:" + task);
+    if (!token || token.until < Date.now()) throw Error("Open the provider tab and click the Untangle extension icon to share its view.");
+    return {stream:token.stream};
+  }
   if (msg.type === "focus") {
     await chrome.tabs.update(prior.tabId, { active: true });
     return {};
@@ -128,29 +133,7 @@ async function handle(msg: Record<string, unknown>, sender: ExternalSender, app:
     await write(key, prior);
     return {};
   }
-  if (msg.type !== "execute") throw Error("Unknown browser request.");
-  if (prior.suspended) throw Error("Browser controls are paused.");
-  const command = commandFrom(msg.command);
-  const answerKey = "_" + command.id;
-  if (Object.hasOwn(prior.answers, answerKey)) return prior.answers[answerKey];
-  if (Object.keys(prior.answers).length >= 100) throw Error("The browser action limit was reached.");
-  // Reserve before execution to avoid repeating a navigation after worker interruption.
-  prior.answers[answerKey] = { state: "error" };
-  await write(key, prior);
-  let answer: Observation;
-  try {
-    const [result] = await chrome.scripting.executeScript({ target: { tabId: prior.tabId },
-      func: inspectProvider, args: [prior.origin, command] });
-    answer = result?.result ?? { state: "error" };
-  } catch {
-    const existing = await chrome.tabs.get(prior.tabId).catch(() => null);
-    answer = { state: existing ? "auth" : "error" };
-  }
-  prior.suspended = answer.state === "auth";
-  if (answer.state === "auth") delete prior.answers[answerKey];
-  else prior.answers[answerKey] = answer;
-  await write(key, prior);
-  return answer;
+  throw Error("Only the authenticated extension bridge can execute browser actions.");
 }
 
 chrome.runtime.onMessageExternal.addListener((value, sender, respond) => {
@@ -176,10 +159,14 @@ chrome.alarms.onAlarm.addListener(({ name }) => {
 });
 chrome.tabs.onRemoved.addListener(id => {
   void chrome.storage.session.get().then(async values => {
-    for (const key of Object.keys(values).filter(key => key.startsWith(prefix))) {
+    for (const key of Object.keys(values).filter(key => key.startsWith(prefix) && !key.includes("/"))) {
       const run = values[key] as Run;
       if (run.openerId === id) await close(key, run);
       else if (run.tabId === id && !run.closed) await write(key, { ...run, closed: true });
     }
   });
+});
+
+chrome.action.onClicked.addListener(tab => {
+  if (tab.id !== undefined) void chrome.sidePanel.open({tabId:tab.id});
 });

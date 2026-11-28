@@ -19,10 +19,10 @@ Untangle AI helps people track recurring subscriptions, understand what they cos
 
 1. **Start a task.** Untangle opens the provider’s saved HTTPS billing URL in a fresh Browserbase session and shows the live browser next to the agent activity.
 2. **Guide the browser.** FastAPI starts an H Company Agents API session. H requests tools to read visible page evidence, scroll, highlight controls and navigate permitted links, menus and tabs. FastAPI checks each action against the latest observation. The workspace shows observed account details and retention terms separately from the saved subscription.
-3. **Hand over when needed.** The user signs in or completes a security check directly in the preview. **Check and continue** checks the page before resuming H. **Return to billing** reopens the saved billing URL in the same session.
+3. **Hand over when needed.** The user signs in or completes a security check in the provider tab. **Check and continue** checks the current page before resuming H.
 4. **Confirm and verify.** The user makes the final cancellation click. Untangle updates the subscription and savings forecast only when the provider shows a recognizable confirmation. It records unfamiliar outcomes as unverified.
 
-Production uses the in-app browser for new HTTPS tasks. Each task starts in a fresh browser session and may require provider sign-in. The repository includes a legacy Chrome extension mode for older tasks and local testing. [Browser setup and controls](docs/live-cancellation.md)
+The Chrome prototype adds a view-only mirror beside agent activity. Sign-in, security checks and the final click use the native provider tab. Existing Browserbase tasks retain their original browser mode. [Browser setup and controls](docs/live-cancellation.md)
 
 ## Stack and deployment
 
@@ -32,7 +32,7 @@ Production uses the in-app browser for new HTTPS tasks. Each task starts in a fr
 | Identity | Clerk |
 | API | FastAPI and Pydantic on Render |
 | Database | PostgreSQL on Supabase, with SQLAlchemy and Alembic |
-| Agent and browser | H Company Agents API for decisions and Browserbase for the interactive browser |
+| Agent and browser | H Company Agents API for decisions and a paired Chrome extension for provider navigation |
 
 ## Local setup
 
@@ -68,7 +68,7 @@ For Render, link the source repository and use the root `render.yaml` Blueprint.
 
 Supabase can supply PostgreSQL. Use a pooled runtime URL for `DATABASE_URL` and a direct or session-mode URL for `DIRECT_DATABASE_URL` when running Alembic. The migration role needs access to the private `untangle` schema. Keep this schema out of Supabase's Data API exposed schemas. [Supabase database connection modes](https://supabase.com/docs/guides/database/connecting-to-postgres)
 
-Configure `HAI_API_KEY`, `HAI_API_BASE_URL`, `BROWSERBASE_API_KEY` and `BROWSERBASE_PROJECT_ID` on the FastAPI service. Keep the API keys server-side. The health endpoint reports H and Browserbase connectivity and the active browser mode. [Live cancellation configuration](docs/live-cancellation.md)
+Configure `HAI_API_KEY` and `HAI_API_BASE_URL` on FastAPI. Keep `BROWSERBASE_API_KEY` and `BROWSERBASE_PROJECT_ID` for existing remote-browser tasks. Keep the API keys server-side. The health endpoint reports H and Browserbase connectivity and the active browser mode. [Live cancellation configuration](docs/live-cancellation.md)
 
 ## Data and authorization
 
@@ -116,5 +116,5 @@ The live deployment has been checked for connectivity to H and Browserbase. Back
 | [src/services](src/services) | Frontend API clients |
 | [backend/untangle](backend/untangle) | FastAPI routes, account access, analytics, agent prompts, and browser tools |
 | [backend/alembic](backend/alembic) | Database migrations |
-| [extension](extension) | Legacy Chrome extension and browser fixtures |
+| [extension](extension) | Chrome extension and browser fixtures |
 | [docs](docs) | Integration, deployment, and Chrome Web Store guides |

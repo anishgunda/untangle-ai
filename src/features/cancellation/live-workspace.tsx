@@ -8,6 +8,7 @@ import { Modal, markModalTrigger } from "@/components/ui/dialog";
 import { useWorkspace } from "@/hooks/workspace";
 import { isTerminal } from "@/lib/task-status";
 import type { Subscription } from "@/types/domain";
+import { ProviderMirror } from "./provider-mirror";
 import { browserMessage, liveCancellation, openTask, taskMessage, type Control, type LiveAvailability, type LiveTask } from "./local-browser";
 
 const statusLabels = {
@@ -89,6 +90,17 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
   const cloud = (active ? task?.browserMode : browserMode) === "cloud";
   const taskId = task?.id;
   const status = task?.status;
+  const lastHandoff = useRef("");
+  useEffect(() => {
+    if (!task?.paired || !connected || !["waiting_for_login", "waiting_for_approval"].includes(task.status)) {
+      lastHandoff.current = "";
+      return;
+    }
+    const key = task.id + task.status;
+    if (lastHandoff.current === key) return;
+    lastHandoff.current = key;
+    void taskMessage(id, task, "focus").catch(() => setError("Open the provider tab to continue."));
+  }, [connected, id, task]);
   const preview = useQuery({
     queryKey: ["live-browser-preview", taskId],
     queryFn: ({ signal }) => liveCancellation.preview(task!, signal),
@@ -145,6 +157,7 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
     const abort = new AbortController();
     const revision = generation.current;
     let timeout = 0;
+    let failures = 0;
     const valid = () => !abort.signal.aborted && generation.current === revision;
     async function loop() {
       const current = latest.current;
@@ -154,6 +167,7 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
           const connection = await openTask(id, current, sessionStorage.getItem(reuseKey(current.id)) === "yes");
           if (!valid()) return;
           setSplit(connection.split);
+          if (current.paired && !connection.connected) await taskMessage(id,current,"pair",await liveCancellation.pair(current));
         }
         let next = await liveCancellation.poll(current, abort.signal);
         if (!valid()) return;
@@ -164,6 +178,7 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
           next = await liveCancellation.result(next, command, observation, abort.signal);
           if (!valid()) return;
         }
+        failures = 0;
         update(next);
         if (next.status === "running" || next.status === "verifying" || next.status === "starting") {
           timeout = window.setTimeout(() => void loop(), 2000);
@@ -174,6 +189,10 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
         }
       } catch (cause) {
         if (!valid()) return;
+        if (current.paired && ++failures <= 3) {
+          timeout = window.setTimeout(() => void loop(), 1000 * 2 ** failures);
+          return;
+        }
         setHeld(true);
         setError(cause instanceof Error ? cause.message : "Live cancellation could not continue.");
       }
@@ -183,7 +202,7 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
   }, [cloud, connected, held, id, pending, refresh, status, taskId, update]);
 
   async function connect(nextId = id) {
-    const connection = await browserMessage<{ dynamicProviders?: boolean; reuseProviderTab?: boolean }>(nextId, { type: "ping" });
+    const connection = await browserMessage<{ instance?: string; dynamicProviders?: boolean; reuseProviderTab?: boolean }>(nextId, { type: "ping" });
     if (!connection.dynamicProviders) throw Error("Update the Untangle Chrome extension to version 0.2.0 and reload this page.");
     localStorage.setItem("untangle.extension.id", nextId);
     setConnected(true);
@@ -196,8 +215,11 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
     setPending(true);
     setError("");
     try {
+      let pairing;
       if (!cloud) {
         const connection = await connect();
+        if (!connection.instance) throw Error("Reload the Untangle extension version 0.3 or newer.");
+        pairing = {extension:id,instance:connection.instance};
         if (reuseProviderTab && !connection.reuseProviderTab) throw Error("Reload the Untangle Chrome extension to version 0.2.1 to use an open tab.");
         const access = await browserMessage<{ permission: boolean }>(id, { type: "permission", url: providerUrl });
         if (!access.permission) {
@@ -205,7 +227,7 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
           return;
         }
       }
-      const next = await liveCancellation.start(item.id);
+      const next = await liveCancellation.start(item.id, pairing);
       setPreviewDisconnected(false);
       if (!cloud && reuseProviderTab) sessionStorage.setItem(reuseKey(next.id), "yes");
       else sessionStorage.removeItem(reuseKey(next.id));
@@ -228,6 +250,11 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
     try {
       if (!cloud && action === "stop") await taskMessage(id, current, "close").catch(() => undefined);
       if (!cloud && (action === "pause" || action === "take_control")) await taskMessage(id, current, "suspend");
+      if (current.paired && action === "ready") {
+        const connection = await openTask(id,current,false);
+        if (!connection.connected) await taskMessage(id,current,"pair",await liveCancellation.pair(current));
+        await taskMessage(id,current,"probe");
+      }
       const next = await liveCancellation.control(current, action);
       update(next);
       if (!cloud && ["resume", "ready", "approve"].includes(action)) await taskMessage(id, next, "resume");
@@ -257,11 +284,11 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
     : task?.outcome === "scheduled" ? "The provider confirmed your membership ends at the end of its term. Renewal is off."
     : "The provider confirmed your subscription will not renew.";
   return <>
-    {task && !terminal ? <div className={cloud ? "cancellation-layout in-app-cancellation" : undefined}>
+    {task && !terminal ? <div className="cancellation-layout in-app-cancellation">
       <section className="panel agent-panel local-cancellation" aria-label="Live cancellation">
       <div className="agent-header"><span className="soft-icon tone-violet"><Sparkles size={19} /></span>
         <div><h1 ref={header} tabIndex={-1}>Cancellation workspace</h1><p className="muted">{item.provider} · {connection}</p></div></div>
-      <div className="task-status"><strong role="status">{cloud && task.phase && !terminal ? phases[task.phase] || statusLabels[task.status] : statusLabels[task.status]}</strong>
+      <div className="task-status"><strong role="status">{(cloud || task.paired) && task.phase && !terminal ? phases[task.phase] || statusLabels[task.status] : statusLabels[task.status]}</strong>
         {!cloud && split === false && <span className="muted">Your provider is open in a separate Chrome tab.</span>}</div>
       {(task.status === "waiting_for_login" || task.status === "paused") && <section className="approval-card">
         <h2>{task.status === "paused" ? "You have control" : "Continue on the provider page"}</h2>
@@ -269,7 +296,7 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
           ? manualMessages[task.blockedReason ?? ""] || "Complete the step shown in the live browser. Untangle will check the page before resuming."
           : "Complete any sign-in, security check or manual step directly with the provider. Resume when you’re ready."}</p>
         {task.status === "waiting_for_login" && <div className="agent-actions">
-          <Button variant="primary" onClick={() => void control("ready")} disabled={pending}>{cloud ? "Check and continue" : "I’m ready"}</Button>
+          <Button variant="primary" onClick={() => void control("ready")} disabled={pending}>{cloud || task.paired ? "Check and continue" : "I’m ready"}</Button>
           {cloud && (task.blockedReason === "UNSAFE_EXTERNAL_PAGE" || error.includes("Return to billing")) &&
             <Button onClick={() => void control("open_billing")} disabled={pending}>Return to billing</Button>}
         </div>}
@@ -280,6 +307,9 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
       </section>}
       {error && <p role="alert" className="field-error">{error}</p>}
       {!cloud && !connected && <label className="field">Extension ID<input value={id} onChange={event => setId(event.target.value.trim())} /></label>}
+      {task.paired && task.discovery && Object.entries(task.discovery.fields).length > 0 && <dl>
+        {Object.entries(task.discovery.fields).map(([field,value]) => <div key={field}><dt>{field.replaceAll("_"," ")}</dt><dd>{value.display}</dd></div>)}
+      </dl>}
       <h2 className="timeline-title"><Activity size={17} /> Agent activity</h2>
       <ol className="agent-events" aria-live="polite">{[...task.events].reverse().map((event, index) =>
         <li key={event.at + ":" + (task.events.length - index)}><span /><div>{event.message}</div></li>)}</ol>
@@ -298,6 +328,7 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
         <Button variant="ghost" onClick={() => void control("stop")} disabled={pending}>Stop</Button>
       </footer>
       </section>
+      {task.paired && <ProviderMirror key={task.id + task.status} task={task} extension={id} />}
       {cloud && <section className="panel in-app-browser" aria-label="Live browser">
         <header className="in-app-browser-heading"><h2>Live browser</h2>{manual && preview.data && <a className="text-link" href={preview.data.url} target="_blank" rel="noopener noreferrer">Open in new tab</a>}<span className="muted">{manual ? "You have control" : "Agent view"}</span></header>
         {preview.data && !previewDisconnected ? <iframe ref={frame} title={item.provider + " live browser"} src={preview.data.url}

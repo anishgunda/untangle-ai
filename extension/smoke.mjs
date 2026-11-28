@@ -36,8 +36,8 @@ let context;
 try {
   await Promise.all([listen(dashboard, 3000), listen(fixture, 4173)]);
   context = await chromium.launchPersistentContext(resolve(profileDir, "profile"), {
-    executablePath: chromium.executablePath(),
-    args: ["--disable-extensions-except=" + extension, "--load-extension=" + extension],
+    executablePath: process.env.CHROMIUM_TEST_EXECUTABLE || chromium.executablePath(),
+    args: ["--enable-unsafe-extension-debugging","--disable-extensions-except=" + extension, "--load-extension=" + extension],
     ignoreDefaultArgs: ["--disable-extensions"],
     headless: true,
   });
@@ -55,7 +55,8 @@ try {
   }), { id, message });
 
   const grant = { taskId: randomUUID(), capability: "c".repeat(64) };
-  assert.equal((await send({ type: "ping" })).splitSupported, true, "Use Chrome for Testing 155 or later.");
+  const identity = await send({type:"ping"});
+  assert.match(identity.instance,/^[a-f0-9]{64}$/);
   assert.equal((await send({ type: "ping" })).dynamicProviders, true);
   const prompt = context.waitForEvent("page");
   assert.deepEqual(await send({ type: "permission", url: "https://billing.example.org/subscriptions" }), { permission: false });
@@ -64,51 +65,107 @@ try {
   assert.equal(await worker.evaluate(() => chrome.permissions.contains({ origins: ["https://billing.example.org/*"] })), false);
   await permissionPage.close();
   await assert.rejects(send({ type: "permission", url: "http://billing.example.org/" }), /HTTPS/);
-  const opened = await send({ type: "start", ...grant, url: fixtureOrigin + "/", expiresAt: new Date(Date.now() + 300000).toISOString() });
-  assert.equal(opened.split, true);
+  const panel = await context.newPage();
+  await panel.goto("chrome-extension://" + id + "/sidepanel.html");
+  await panel.getByRole("button",{name:"Share this tab with Untangle"}).waitFor();
+  await panel.close();
+
+  const integrated = Boolean(process.env.EXTENSION_TEST_SUBSCRIPTION);
+  const api = async (path,body,token=process.env.EXTENSION_TEST_TOKEN) => {
+    const response = await fetch("http://127.0.0.1:8000/api/v1/live-cancellations" + path,{
+      method:"POST",headers:{authorization:token,origin:"http://127.0.0.1:3100","content-type":"application/json"},body:JSON.stringify(body)});
+    assert.equal(response.status,200,await response.clone().text());
+    return (await response.json()).data;
+  };
+  const task = integrated ? await api("",{subscriptionId:process.env.EXTENSION_TEST_SUBSCRIPTION,
+    pairing:{extension:id,instance:identity.instance}}) : {id:grant.taskId,capability:grant.capability};
+  const fields = {taskId:task.id,capability:task.capability};
+  const binding = {type:"start",...fields,url:fixtureOrigin+"/sign-in.html",expiresAt:task.expiresAt || new Date(Date.now()+300000).toISOString()};
+  const opened = await send(binding);
+  assert.equal(typeof opened.split,"boolean");
   const provider = context.pages().find(candidate => candidate !== page) ?? await context.waitForEvent("page");
-  await provider.waitForURL(fixtureOrigin + "/");
-
-  const command = (tool, args = {}) => send({ type: "execute", ...grant, command: { id: randomUUID(), tool, ...args } });
-  const observed = await command("observe_page");
-  const link = observed.elements.find(element => element.label === "Manage membership");
-  assert.ok(link?.navigable);
-  assert.equal((await command("click_element", { element: link.id })).state, "ok");
-  await provider.waitForURL("**/manage.html");
-  assert.equal((await command("click_element", { element: link.id })).state, "stale");
-
-  const offer = await command("observe_page");
-  const final = offer.elements.find(element => element.label === "Confirm cancellation");
-  assert.ok(final);
-  assert.equal((await command("click_element", { element: final.id })).state, "blocked");
-  await provider.getByRole("button", { name: "Confirm cancellation" }).click();
-  await provider.waitForURL("**/receipt.html*");
-  assert.deepEqual((await command("verify_cancellation")).evidence, ["Membership cancelled"]);
-
-  await provider.goto(fixtureOrigin + "/sign-in.html");
-  assert.deepEqual(await command("observe_page"), { state: "auth" });
-  await assert.rejects(command("observe_page"), /paused/i);
-  await provider.getByLabel("Sample password").fill("fixture-only");
-  await provider.getByRole("button", { name: "Continue to membership" }).click();
-  await provider.waitForURL("**/index.html*");
-  await send({ type: "resume", ...grant });
-  assert.equal((await command("observe_page")).state, "ok");
-
-  await send({ type: "close", ...grant });
-  assert.equal(context.pages().length, 1);
-
-  const existing = await context.newPage();
-  await existing.goto(fixtureOrigin + "/");
-  await existing.evaluate(() => sessionStorage.setItem("tab-state", "present before connecting"));
-  const reuse = { taskId: randomUUID(), capability: "c".repeat(64), url: fixtureOrigin + "/",
-    expiresAt: new Date(Date.now() + 300000).toISOString(), reuseProviderTab: true };
-  assert.equal((await send({ type: "start", ...reuse })).split, true);
-  assert.equal(context.pages().length, 2);
-  assert.equal((await send({ type: "execute", ...reuse, command: { id: randomUUID(), tool: "observe_page" } })).state, "ok");
-  await send({ type: "close", ...reuse });
-  assert.equal(existing.isClosed(), false);
-  assert.equal(await existing.evaluate(() => sessionStorage.getItem("tab-state")), "present before connecting");
-  console.log("Verified Split View, scoped messaging, sign-in handoff, receipt checking, tab cleanup and reuse of the original provider tab.");
+  await provider.waitForURL(fixtureOrigin+"/sign-in.html");
+  await assert.rejects(send({type:"execute",...fields,command:{id:"bad",tool:"observe_page"}}),/authenticated extension bridge/);
+  await send({type:"focus",...fields});
+  if (!integrated) {
+    await provider.goto(fixtureOrigin + "/");
+    await provider.evaluate(() => { document.body.style.background = "rgb(34, 128, 72)"; });
+    const devtools = await context.newCDPSession(provider);
+    const browserTools = await context.browser().newBrowserCDPSession();
+    const allTabs = await browserTools.send("Target.getTargets",{filter:[{type:"tab"}]});
+    const tabTarget = allTabs.targetInfos.find(t=>t.url === provider.url());
+    assert.ok(tabTarget, JSON.stringify(allTabs.targetInfos.map(t=>[t.type,t.url])));
+    await browserTools.send("Extensions.triggerAction",{id,targetId:tabTarget.targetId});
+    let target;
+    for (let attempt=0;attempt<30 && !target;attempt++) {
+      const result = await devtools.send("Target.getTargets");
+      target = result.targetInfos.find(t=>t.url === "chrome-extension://"+id+"/sidepanel.html");
+      if (!target) await new Promise(ok=>setTimeout(ok,100));
+    }
+    assert.ok(target,"Toolbar opens the real side panel");
+    const {sessionId} = await devtools.send("Target.attachToTarget",{targetId:target.targetId,flatten:false});
+    let sequence = 0;
+    async function panelEval(expression) {
+      const id = ++sequence;
+      const response = new Promise(resolve=>{
+        function received(event) {
+          const data=JSON.parse(event.message);
+          if(event.sessionId===sessionId && data.id===id) {devtools.off("Target.receivedMessageFromTarget",received);resolve(data);}
+        }
+        devtools.on("Target.receivedMessageFromTarget",received);
+      });
+      await devtools.send("Target.sendMessageToTarget",{sessionId,message:JSON.stringify({id,method:"Runtime.evaluate",
+        params:{expression,userGesture:true,returnByValue:true,awaitPromise:true}})});
+      const data=await response;
+      assert.ok(!data.error && !data.result.exceptionDetails,JSON.stringify(data));
+      return data.result.result.value;
+    }
+    await panelEval("document.readyState==='complete' || new Promise(ok=>window.addEventListener('load',ok,{once:true}))");
+    await panelEval("document.querySelector('#share').onclick()");
+    const status = await panelEval("document.querySelector('#status').textContent");
+    assert.match(status,/Watch provider tab/,status);
+    const {stream}=await send({type:"mirror",...fields});
+    const pixel=await page.evaluate(async stream=>{
+      const media=await navigator.mediaDevices.getUserMedia({audio:false,video:{mandatory:{chromeMediaSource:"tab",chromeMediaSourceId:stream}}});
+      const video=document.createElement("video"); video.muted=true; video.srcObject=media;document.body.append(video);
+      await video.play();
+      await new Promise(ok=>video.requestVideoFrameCallback(ok));
+      const canvas=document.createElement("canvas"); canvas.width=video.videoWidth;canvas.height=video.videoHeight;
+      const ctx=canvas.getContext("2d");ctx.drawImage(video,0,0);
+      const pixel=[...ctx.getImageData(canvas.width>>1,canvas.height>>1,1,1).data];
+      media.getTracks().forEach(track=>track.stop());return pixel;
+    },stream);
+    assert.ok(Math.abs(pixel[1]-128)<10 && Math.abs(pixel[0]-34)<10,"View-only mirror contains the actual provider pixels");
+  }
+  if (integrated) {
+    const invoke = (action,body={})=>api("/"+task.id+"/"+action,{capability:task.capability,...body});
+    const ticket=await invoke("pair");
+    await send({type:"pair",...fields,...ticket});
+    async function waitFor(status) {
+      for (let attempt=0;attempt<38;attempt++) {
+        const state=await invoke("poll");
+        assert.equal(state.command,null);
+        if(state.status===status)return state;
+        await new Promise(ok=>setTimeout(ok,550));
+      }
+      throw Error("Timed out waiting for "+status);
+    }
+    await waitFor("waiting_for_login");
+    await provider.getByLabel("Sample password").fill("fixture-only");
+    await provider.getByRole("button",{name:"Continue to membership"}).click();
+    await provider.waitForURL("**/index.html*");
+    await send({type:"probe",...fields});
+    await invoke("control",{action:"ready"});
+    const pending=await waitFor("waiting_for_approval");
+    await provider.waitForURL("**/manage.html");
+    await provider.getByRole("button",{name:"Confirm cancellation"}).click();
+    await invoke("control",{action:"approve",approvalId:pending.approval.id});
+    assert.equal((await waitFor("completed")).outcome,"immediate");
+  }
+  await send({ type:"close",...fields });
+  assert.equal(context.pages().length,1);
+  console.log(integrated ? "Real Chrome, FastAPI, signed test identity and PostgreSQL verified with fixture H tool calls." :
+    "Unpacked extension, panel document, provider permission, tab binding, native takeover and website command denial passed.");
 } finally {
   await context?.close();
   dashboard.close();

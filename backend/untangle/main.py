@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import JSONResponse, RedirectResponse
 from svix.webhooks import Webhook, WebhookVerificationError
 
+from . import extension_bridge
 from . import analytics, live_browser, records
 from .agent import AgentContext, active_task, get_provider
 from .config import settings
@@ -56,7 +57,7 @@ async def health(request: Request, response: Response):
     if revision := getenv("RENDER_GIT_COMMIT"):
         response.headers["X-Untangle-Revision"] = revision
     return data({"status": "ok", "hAgents": request.app.state.h_agents, "browserService": request.app.state.browser_service,
-                 "browserMode": "cloud" if settings().cloud_browser_ready else "extension"})
+                 "browserMode": "extension"})
 
 
 @router.get("/workspace", response_model=Envelope[WorkspaceOut], response_model_exclude_none=True)
@@ -353,6 +354,7 @@ def create_app() -> FastAPI:
 
     app.include_router(router)
     app.include_router(live_browser.router)
+    app.include_router(extension_bridge.router)
     app.add_middleware(RequestGuards)
     app.add_middleware(CORSMiddleware, allow_origins=list(settings().origins), allow_credentials=True,
                        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],

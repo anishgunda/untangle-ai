@@ -30,6 +30,7 @@ Tx = Annotated[AsyncSession, Depends(session, scope="function")]
 MESSAGES = {
     "observe_page": "Reading the provider page.", "click_element": "Following a membership link.",
     "highlight_element": "Highlighting a control on the provider page.", "scroll_page": "Reading more of the provider page.",
+    "navigate_to_url": "Opening a provider billing link.",
     "verify_cancellation": "Checking the provider for confirmation.",
 }
 SAFE_DATE = r"\b(?:19|20)\d{2}-\d{2}-\d{2}\b"
@@ -80,8 +81,14 @@ def unavailable_message(website: str, destination: str | None) -> str | None:
     return None
 
 
+class PairIdentity(Input):
+    extension: str = Field(pattern=r"^[a-p]{32}$")
+    instance: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class Start(Input):
     subscriptionId: UUID
+    pairing: PairIdentity | None = None
 
 
 class LiveAvailability(Input):
@@ -188,7 +195,8 @@ async def view(ctx, task, run):
                    discovery=run["discovery"], phase=context.get("phase"), blockedReason=context.get("blockedReason"),
                    cache_hit=context.get("route_status") == "hit", route_status=context.get("route_status", "miss"),
                    navigation_state=context.get("navigation_state"))
-    if run["browserMode"] == "extension" and task["status"] in ("running", "verifying") and pending and pending.get("dispatch"):
+    payload["paired"] = bool(context.get("bridge"))
+    if not payload["paired"] and run["browserMode"] == "extension" and task["status"] in ("running", "verifying") and pending and pending.get("dispatch"):
         payload["command"] = pending["dispatch"]
     return {"data": payload}
 
@@ -238,7 +246,7 @@ async def current(db: Tx, owner: Viewer, subscription_id: UUID):
     ctx = AgentContext(db, owner)
     task = (await view(ctx, *(await run_for(ctx, task_id))))["data"] if task_id else None
     return {"data": {"available": message is None, "providerUrl": destination, "message": message, "task": task,
-                     "browserMode": browser_mode(destination)}}
+                     "browserMode": "extension"}}
 
 
 def browser_mode(destination):
@@ -262,7 +270,11 @@ async def start(db: Tx, owner: Viewer, body: Start):
     if existing:
         return await view(ctx, *(await run_for(ctx, existing)))
     at = now()
-    mode = browser_mode(destination)
+    mode = "extension" if body.pairing else browser_mode(destination)
+    if mode == "extension" and not body.pairing:
+        raise ApiError(409, "pair_required", "Pair the Untangle extension to start this task.")
+    if body.pairing and origin_for(destination) != FIXTURE and not scoped_url(origin_for(destination) + "/", destination):
+        raise ApiError(400, "invalid_origin", "Choose a public HTTPS provider website.")
     domain = urlsplit(destination).hostname
     cached = await get_cached_cancel_url(db, domain) if mode == "cloud" and scoped_url(destination, destination) else None
     task = (await db.execute(insert(CancellationTask).values(
@@ -272,7 +284,7 @@ async def start(db: Tx, owner: Viewer, body: Start):
     run = (await db.execute(insert(LiveBrowserRun).values(
         taskId=task["id"], workspaceId=owner.id, subscriptionId=item["id"], capability=token_hex(32),
         expiresAt=at + timedelta(minutes=15), browserMode=mode,
-        pageContext={"route_status": "checking", "cached_route": cached} if cached else None,
+        pageContext={"bridge": body.pairing.model_dump()} if body.pairing else {"route_status": "checking", "cached_route": cached} if cached else None,
     ).returning(LiveBrowserRun))).mappings().one()
     await audit(db, item, "attempt", "Started a live cancellation")
     return await view(ctx, task, run)
@@ -338,7 +350,7 @@ async def wait_for_auth(ctx, task, run, reason):
 
 async def mark_waiting(ctx, task, run, reason, message=None, navigation_state=None):
     context = dict(run["pageContext"] or {})
-    context.update(phase="waiting_for_customer", blockedReason=reason, controls=[])
+    context.update(ready_probe=None, phase="waiting_for_customer", blockedReason=reason, controls=[])
     if navigation_state:
         context["navigation_state"] = navigation_state
     await save_run(ctx, run, pageContext=context)
@@ -537,7 +549,7 @@ async def poll(db: Tx, owner: Viewer, task_id: UUID, body: Grant):
         args = call.get("args")
         args = args if isinstance(args, dict) else {}
         message = clean(str(args.get("message", ""))) or "Review the provider page."
-        if run["browserMode"] == "cloud":
+        if run["browserMode"] == "cloud" or (run["pageContext"] or {}).get("bridge"):
             context = run["pageContext"] or {}
             element = args.get("element")
             controls = [ControlEvidence.model_validate(entry) for entry in context.get("controls", [])] if fresh(context) else []
@@ -554,7 +566,7 @@ async def poll(db: Tx, owner: Viewer, task_id: UUID, body: Grant):
                 if not selected or classify(selected) not in approval_classes:
                     await answer(ctx, run, call, {"state": "blocked", "reason": "approval_requires_consequential_control"})
                     return await view(ctx, task, run)
-            if selected and (element is not None or name == "request_approval"):
+            if run["browserMode"] == "cloud" and selected and (element is not None or name == "request_approval"):
                 highlight, _ = browser_command(run, {"id": call["id"], "tool": "highlight_element", "element": selected.id})
                 result = await operate_browser(run["browserSessionId"], task["providerUrl"], highlight, run["browserTargetId"])
                 if result.get("state") == "auth":
@@ -564,7 +576,12 @@ async def poll(db: Tx, owner: Viewer, task_id: UUID, body: Grant):
                 if name == "request_approval" and result.get("state") != "ok":
                     await answer(ctx, run, call, {"state": "stale", "reason": "approval_requires_current_control"})
                     return await view(ctx, task, run)
-        await save_run(ctx, run, pending={"call": call})
+        pending = {"call": call}
+        if name == "request_approval" and (run["pageContext"] or {}).get("bridge") and selected:
+            highlight, _ = browser_command(run, {"id": "approval:" + call["id"], "tool": "highlight_element", "element": selected.id})
+            if highlight:
+                pending["highlight"] = highlight
+        await save_run(ctx, run, pending=pending)
         if name == "request_approval":
             await db.execute(insert(AgentApproval).values(taskId=task_id, workspaceId=owner.id, actionType=APPROVAL_TYPE,
                                                           proposedAction=message))
@@ -578,7 +595,7 @@ async def poll(db: Tx, owner: Viewer, task_id: UUID, body: Grant):
                 reason = "MANUAL_ONLY_STEP"
             task = await mark_waiting(ctx, task, run, reason, message,
                                       "AUTHENTICATION_REQUIRED" if reason == "AUTH_REQUIRED" else None)
-    elif command and (name != "navigate_to_url" or run["browserMode"] == "cloud") and (task["status"] != "verifying" or name in {"verify_cancellation", "observe_page"}):
+    elif command and (name != "navigate_to_url" or run["browserMode"] == "cloud" or (run["pageContext"] or {}).get("bridge")) and (task["status"] != "verifying" or name in {"verify_cancellation", "observe_page"}):
         if name == "navigate_to_url" and not public_route(command["url"], task["providerUrl"]):
             # Answer immediately. Persisting the pending call would retain an untrusted URL.
             await answer(ctx, run, call, {"state": "blocked", "reason": "unsafe_url"})
@@ -652,7 +669,7 @@ async def result(db: Tx, owner: Viewer, task_id: UUID, body: BrowserResult):
     ctx = AgentContext(db, owner)
     task, run = await run_for(ctx, task_id, lock=True)
     authorize(run, body.capability)
-    if run["browserMode"] != "extension":
+    if run["browserMode"] != "extension" or (run["pageContext"] or {}).get("bridge"):
         raise ApiError(409, "browser_mode", "The in-app browser handles this task.")
     return await apply_observation(ctx, task, run, body)
 
@@ -666,10 +683,10 @@ async def apply_observation(ctx, task, run, body):
     if body.state == "auth":
         task = await wait_for_auth(ctx, task, run, body.reason)
         return await view(ctx, task, run)
-    if run["browserMode"] == "cloud" and body.state in ("stale", "error") and pending["call"]["tool_name"] in ("observe_page", "verify_cancellation"):
+    if (run["browserMode"] == "cloud" or (run["pageContext"] or {}).get("bridge")) and body.state in ("stale", "error") and pending["call"]["tool_name"] in ("observe_page", "verify_cancellation"):
         task = await mark_waiting(ctx, task, run, "UNKNOWN_PAGE_STATE")
         return await view(ctx, task, run)
-    if run["browserMode"] == "cloud" and body.page and body.observation_id and body.state == "ok":
+    if (run["browserMode"] == "cloud" or (run["pageContext"] or {}).get("bridge")) and body.page and body.observation_id and body.state == "ok":
         task = await record_observation(ctx, task, run, body, pending["call"]["tool_name"])
         if task["status"] == "waiting_for_login":
             return await view(ctx, task, run)
@@ -792,7 +809,7 @@ async def control(db: Tx, owner: Viewer, task_id: UUID, body: Control):
         if action in ("pause", "take_control") and status in ("running", "verifying"):
             task = await change(ctx, task, "paused", "Browser controls paused. You can use the provider tab manually.", pausedFrom=status)
         elif action == "resume" and status == "paused":
-            if run["browserMode"] == "cloud":
+            if run["browserMode"] == "cloud" or (run["pageContext"] or {}).get("bridge"):
                 await save_run(ctx, run, pageContext=(run["pageContext"] or {}) | {"controls": [], "history": [], "repeats": 0})
             task = await change(ctx, task, task["pausedFrom"] or "running", "Resumed browser controls.", pausedFrom=None)
         elif action == "open_billing" and status == "waiting_for_login" and run["browserMode"] == "cloud":
@@ -805,6 +822,14 @@ async def control(db: Tx, owner: Viewer, task_id: UUID, body: Control):
         elif action == "ready" and status == "waiting_for_login":
             try:
                 observation = await check_ready(task, run, body.capability) if run["browserMode"] == "cloud" else None
+                context = run["pageContext"] or {}
+                if context.get("bridge"):
+                    proof = context.get("ready_probe") or {}
+                    if proof.get("until", 0) < datetime.now(UTC).timestamp():
+                        raise ApiError(409, "sign_in_pending", "Check the signed-in provider tab and try again.")
+                    observation = BrowserResult.model_validate(proof["result"] | {"capability": body.capability,
+                        "callId": pending["call"]["id"] if pending else "ready"})
+                    await save_run(ctx, run, pageContext=context | {"ready_probe": None})
                 if observation:
                     observation = await check_cached_route(ctx, task, run, observation)
                     if observation.state == "auth":

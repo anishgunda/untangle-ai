@@ -21,6 +21,8 @@ async function inspectProvider(origin, command) {
         /^(sign in|log in|verify your identity|security check|enter.*code|are you a robot)\b/i.test(element.textContent?.trim() ?? ""))) {
         return { state: "auth" };
     }
+    const path = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(location.href))), n => n.toString(16).padStart(2,"0")).join("");
+    if (command.expectedPath && command.expectedPath !== path) return { state: "stale" };
     const globals = globalThis;
     const date = /\b(?:19|20)\d{2}-\d{2}-\d{2}\b/;
     const redact = (value) => value.replace(/\b(?:19|20)\d{2}-\d{2}-\d{2}\b|[^\s@]+@[^\s@]+|https?:\/\/\S+|(?:\d[ .()-]?){7,}|\b(?:password|passcode|token|otp|secret)\s*[:=]\s*\S+/gi,
@@ -130,6 +132,9 @@ async function inspectProvider(origin, command) {
             if (!expected || Object.keys(current).some(key => current[key] !== expected[key]))
                 return { state: "stale" };
             if (expected.action_class === "LOCAL_UI_INTERACTION") {
+                const effect = (current.label + " " + current.effect_hint).replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_/-]/g, " ");
+                if (/\b(cancel(?:lation)?|delete|remove|accept|agree|pay|purchase|buy|checkout|confirm|continue|submit|save|apply|change|update|disable|enable|upgrade|downgrade|subscribe|sign in|sign out|log in|log out|turn off|terminate|unsubscribe|redeem|reset|revoke)\b/i.test(effect))
+                    return {state:"blocked"};
                 if (!["dismiss", "expand", "tab", "scoped_ui"].includes(current.kind) || command.directUrl)
                     return { state: "blocked" };
                 globals.untanglePage?.clear();
@@ -198,6 +203,6 @@ async function inspectProvider(origin, command) {
         .filter(line => /^(?:your prime membership (?:has ended|will end on|will not renew)|membership (?:cancelled|ends on)|auto-renewal is off|your subscription (?:will not renew|has been cancel(?:l)?ed|auto-renewal is (?:off|disabled)))\b/i.test(line)).slice(0, 8);
     const title = redact(document.title || "");
     return { state: "ok", observation_id: snapshot, page: {title: purpose.test(title) ? title.slice(0, 140) : "Provider page",
-        origin, path: "", account_visible: Array.from(document.querySelectorAll("a,button")).some(node =>
+        origin, path, account_visible: Array.from(document.querySelectorAll("a,button")).some(node =>
             visible(node) && /^(sign out|log out)$/i.test(label(node)))}, lines, controls: elements, facts, offers, evidence };
 }

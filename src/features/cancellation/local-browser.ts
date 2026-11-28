@@ -5,7 +5,7 @@ export type BrowserOutcome = "immediate" | "scheduled" | "renewal_disabled" | "u
 export type BrowserCommand = { id: string; tool: string; element?: string; direction?: "up" | "down" };
 export type LiveTask = CancellationTask & {
   providerUrl: string; capability: string; expiresAt: string; command: BrowserCommand | null; outcome: BrowserOutcome | null;
-  browserMode?: "extension" | "cloud"; browserReady?: boolean;
+  browserMode?: "extension" | "cloud"; browserReady?: boolean; paired?: boolean;
   discovery?: BrowserDiscovery | null;
   phase?: string | null;
   blockedReason?: string | null;
@@ -47,7 +47,8 @@ const taskPath = (task: LiveTask, action: string) => path + "/" + task.id + "/" 
 export const liveCancellation = {
   current: (subscription: string, signal?: AbortSignal) =>
     request<LiveAvailability>(path + "/subscriptions/" + encodeURIComponent(subscription), "GET", undefined, signal),
-  start: (subscriptionId: string) => request<LiveTask>(path, "POST", { subscriptionId }),
+  pair: (task: LiveTask) => request<{ticket:string;workspace:string}>(taskPath(task,"pair"),"POST",{capability:task.capability}),
+  start: (subscriptionId: string, pairing?: {extension:string;instance:string}) => request<LiveTask>(path, "POST", { subscriptionId, pairing }),
   preview: (task: LiveTask, signal?: AbortSignal) => request<{ url: string }>(taskPath(task, "preview"), "GET", undefined, signal),
   poll: (task: LiveTask, signal?: AbortSignal) => request<LiveTask>(taskPath(task, "poll"), "POST", { capability: task.capability }, signal),
   result: (task: LiveTask, command: BrowserCommand, observation: object, signal?: AbortSignal) =>
@@ -61,5 +62,5 @@ export function taskMessage<T>(id: string, task: LiveTask, type: string, payload
 }
 
 export function openTask(id: string, task: LiveTask, reuseProviderTab: boolean) {
-  return taskMessage<{ split: boolean }>(id, task, "start", { url: task.providerUrl, expiresAt: task.expiresAt, reuseProviderTab });
+  return taskMessage<{ split: boolean; connected?:boolean }>(id, task, "start", { url: task.providerUrl, expiresAt: task.expiresAt, reuseProviderTab });
 }

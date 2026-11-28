@@ -13,7 +13,7 @@ ActionClass = Literal["READ_ONLY", "NAVIGATION", "LOCAL_UI_STATE", "SAFE_NAVIGAT
                       "ACCOUNT_MUTATION", "PAYMENT_MUTATION",
                       "FINAL_CANCELLATION", "AUTHENTICATION", "UNKNOWN"]
 SAFE_ACTIONS = {"SAFE_NAVIGATION", "LOCAL_UI_INTERACTION"}
-FINAL = re.compile(r"\b(?:cancel|end|terminate|unsubscribe|stop (?:auto[ -]?)?renew\w*|turn off|disable)\b", re.I)
+FINAL = re.compile(r"\b(?:cancel|confirm cancellation|end|terminate|unsubscribe|stop (?:auto[ -]?)?renew\w*|turn off|disable)\b", re.I)
 PAYMENT = re.compile(r"\b(?:pay|purchase|buy|checkout|place order|add (?:a )?(?:card|payment method)|(?:change|update|edit|remove|submit) (?:\w+ ){0,2}(?:payment|card|bank|billing))\b", re.I)
 MUTATION = re.compile(r"\b(?:delete|remove|accept|agree|subscribe|upgrade|downgrade|reactivate|save|change|update|submit|apply|enable|reset|revoke|disconnect|pause|resume)\b", re.I)
 LOGIN = re.compile(r"\b(?:sign[ -]?(?:in|out)|log[ -]?(?:in|out)|authenticate|verify identity|password|security check|mfa|captcha)\b", re.I)
