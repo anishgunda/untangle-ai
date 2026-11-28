@@ -10,6 +10,8 @@ export function providerUrl(value: string): URL | null {
     return null;
   }
   if (url.username || url.password || url.search || url.hash || apps.includes(url.origin)) return null;
+  if (url.protocol === "https:" && (!/^(?:[a-z0-9-]+\.)+[a-z]{2,63}$/i.test(url.hostname) ||
+      /\.(localhost|local|internal|lan|home|test)$/i.test(url.hostname) || url.port)) return null;
   return url.protocol === "https:" || (localFixture && url.origin === fixture) ? url : null;
 }
 

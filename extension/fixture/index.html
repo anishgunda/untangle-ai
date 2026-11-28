@@ -3,7 +3,17 @@
 <meta charset="utf-8"><title>Untangle test membership</title>
 <main>
   <h1>Test membership</h1>
+  <button>Sign out</button>
   <p>Your sample membership renews monthly. This fixture has no real charges.</p>
-  <a href="/manage.html">Manage membership</a>
+  <nav aria-label="Account">
+    <button type="button" aria-controls="billing" aria-expanded="false" id="show-billing">Billing</button>
+    <section id="billing" hidden><a href="/manage.html">Manage membership</a></section>
+  </nav>
+  <script>
+    document.querySelector("#show-billing").addEventListener("click", event => {
+      document.querySelector("#billing").hidden = false;
+      event.currentTarget.setAttribute("aria-expanded", "true");
+    });
+  </script>
 </main>
 </html>

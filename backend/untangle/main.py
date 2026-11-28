@@ -1,12 +1,11 @@
 import hashlib
 import hmac
 import logging
+from os import getenv
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
-
-from os import getenv
 
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -17,12 +16,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import JSONResponse, RedirectResponse
 from svix.webhooks import Webhook, WebhookVerificationError
 
+from . import extension_bridge
 from . import analytics, live_browser, records
 from .agent import AgentContext, active_task, get_provider
 from .config import settings
 from .db import rate_sessions, session, sessions
 from .errors import ApiError
-from .h_agents import h_request
+from .cloud_browser import check_access, close_connections
+from .h_agents import h_client, h_request, use_h_client
 from .middleware import PRIVATE_HEADERS, RequestGuards, error_response
 from .models import CancellationTask, Workspace
 from .schemas import (
@@ -55,7 +56,8 @@ async def health(request: Request, response: Response):
         await tx.execute(text("SELECT 1"))
     if revision := getenv("RENDER_GIT_COMMIT"):
         response.headers["X-Untangle-Revision"] = revision
-    return data({"status": "ok", "hAgents": request.app.state.h_agents})
+    return data({"status": "ok", "hAgents": request.app.state.h_agents, "browserService": request.app.state.browser_service,
+                 "browserMode": "extension"})
 
 
 @router.get("/workspace", response_model=Envelope[WorkspaceOut], response_model_exclude_none=True)
@@ -287,7 +289,24 @@ async def webhook(request: Request, db: Tx):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    async with h_client() as client:
+        app.state.h_client = client
+        try:
+            with use_h_client(client):
+                await check_integrations(app)
+            yield
+        finally:
+            app.state.h_client = None
+            await close_connections()
+            for factory in (sessions, rate_sessions):
+                if factory.cache_info().currsize:
+                    await factory().kw["bind"].dispose()
+                    factory.cache_clear()
+
+
+async def check_integrations(app: FastAPI):
     app.state.h_agents = "not_configured"
+    app.state.browser_service = "not_configured"
     if settings().hai_api_key:
         try:
             await h_request("GET", "agents")
@@ -296,11 +315,14 @@ async def lifespan(app: FastAPI):
             logger.warning("H Agents startup check failed (%s)", error.code)
         else:
             app.state.h_agents = "connected"
-    yield
-    for factory in (sessions, rate_sessions):
-        if factory.cache_info().currsize:
-            await factory().kw["bind"].dispose()
-            factory.cache_clear()
+    if settings().cloud_browser_ready:
+        try:
+            await check_access()
+        except ApiError as error:
+            app.state.browser_service = "unavailable"
+            logger.warning("Browserbase startup check failed (%s)", error.code)
+        else:
+            app.state.browser_service = "connected"
 
 
 def create_app() -> FastAPI:
@@ -321,7 +343,8 @@ def create_app() -> FastAPI:
     @app.middleware("http")
     async def disable_caching(request: Request, call_next):
         try:
-            response = await call_next(request)
+            with use_h_client(getattr(request.app.state, "h_client", None)):
+                response = await call_next(request)
         except Exception as error:
             logger.error("Untangle API failure (%s)", type(error).__name__)
             response = error_response(ApiError(500, "internal_error", "The request could not be completed."))
@@ -331,6 +354,7 @@ def create_app() -> FastAPI:
 
     app.include_router(router)
     app.include_router(live_browser.router)
+    app.include_router(extension_bridge.router)
     app.add_middleware(RequestGuards)
     app.add_middleware(CORSMiddleware, allow_origins=list(settings().origins), allow_credentials=True,
                        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],

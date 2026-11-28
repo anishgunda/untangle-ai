@@ -1,0 +1,37 @@
+{
+  "manifest_version": 3,
+  "name": "Untangle AI",
+  "version": "0.3.0",
+  "description": "Connects Untangle to your provider tab.",
+  "minimum_chrome_version": "116",
+  "incognito": "not_allowed",
+  "background": {
+    "service_worker": "dist/worker.js",
+    "type": "module"
+  },
+  "externally_connectable": {
+    "matches": [
+      "https://untangle-ai-three.vercel.app/*",
+      "http://localhost/*",
+      "http://127.0.0.1/*"
+    ]
+  },
+  "permissions": [
+    "storage",
+    "scripting",
+    "alarms",
+    "sidePanel",
+    "tabCapture",
+    "activeTab"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://127.0.0.1/*"
+  ],
+  "action": {
+    "default_title": "Inspect the paired provider tab"
+  },
+  "side_panel": {
+    "default_path": "dist/sidepanel.html"
+  }
+}

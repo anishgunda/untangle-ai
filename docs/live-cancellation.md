@@ -1,10 +1,21 @@
-# Live cancellation in the customer’s Chrome
+# Live cancellation
 
-Untangle uses the H Agents API for decisions and a Manifest V3 extension for local browser access. The backend starts an inline agent with custom tools and an empty environment list. The extension opens a task-specific provider tab in the same Chrome profile. Chrome can reuse an existing provider session, and the customer enters credentials or completes MFA directly on the provider page.
+## Build and connect the extension
 
-The left side contains Untangle’s activity and controls. Chrome displays the interactive provider site on the right when Split View is available. Older Chrome versions and windows that cannot split open the provider in an adjacent tab. Guests use the existing simulator.
+1. From the repository root, run `npm ci` and `npm run extension:build`.
+2. Open `chrome://extensions` in Chrome 116 or later and enable **Developer mode**.
+3. Choose **Load unpacked**, select the repository?s `extension` directory, and copy the extension ID. If you already loaded that directory, choose **Reload**.
+4. Sign in to Untangle, open a subscription, and select **Cancel with Untangle**. Enter the extension ID if prompted.
+5. Select **Start cancellation** and approve access to the provider site in Chrome. Select **Start cancellation** again to pair and begin the task.
 
-If a new tab prompts for sign-in, open the provider’s billing page yourself in the same Chrome window and confirm that you’re signed in. Start a new cancellation and choose **Use my already open provider tab**. Keep exactly one tab open at the billing URL. Adjacent tabs can use Split View. Untangle leaves the original tab open when the task ends.
+Pairing uses a short-lived, single-use ticket that binds the signed-in account, cancellation task, extension installation and provider tab. The extension connects directly to FastAPI over WSS in production and uses loopback port 8000 for local development. FastAPI checks the signed-in workspace before issuing the ticket. **Stop** ends browser access for that task. Chrome?s extension settings let you disable the extension or revoke site access. The extension leaves a reused provider tab open.
+
+## Inspect and take over
+
+- Open the provider tab, click the Untangle toolbar icon, and select **Share this tab with Untangle** in the side panel. Back in the dashboard, select **Watch provider tab**. Chrome supplies the video directly to the dashboard tab. FastAPI and H receive structured page evidence only.
+- The dashboard labels live video and frozen snapshots separately. If capture is unavailable or Chrome stops supplying frames, use **Open provider tab**. Provider interaction, including sign-in, MFA and final confirmation, happens in that tab.
+- After sign-in or a security check, select **Check and continue**. The extension reads the provider page again before H resumes. After making the final click, select **I confirmed on the provider site**. Untangle updates the subscription only after reading a recognizable provider receipt.
+- Use the provider?s exact HTTPS billing URL if its home page redirects to a separate billing origin.
 
 ## Configure the H backend
 
@@ -26,35 +37,10 @@ python -m untangle.h_agents
 
 The H check requests `GET /api/v2/agents` and prints a status without printing the key or account data. After deployment, `/api/v1/health` reports the result of that same check at startup. The first live session creation exercises the selected model and custom tools under your account. [H custom tools](https://hub.hcompany.ai/agents-api/custom-tools) · [H session creation](https://hub.hcompany.ai/agents-api/sessions/create)
 
-## Build and connect the extension
+## Migration and verification
 
-1. From the root, run `npm ci` and `npm run extension:build`. The loadable package is in `extension/dist`.
-2. In Chrome, open `chrome://extensions`, enable Developer mode, and select **Load unpacked**. Select `extension/dist` and copy its extension ID. Use Chrome 155+ for native Split View. [Tabs API](https://developer.chrome.com/docs/extensions/reference/api/tabs)
-3. Sign in to Untangle and open an eligible subscription. Select **Cancel with Untangle**. Paste the extension ID if Untangle asks for it. You can preconfigure the public ID with `NEXT_PUBLIC_UNTANGLE_EXTENSION_ID` at the Next.js build. An unpacked ID may differ across machines.
-4. Approve the provider origin in the extension’s permission window the first time, then choose **Start cancellation** again.
+The dashboard starts new Chrome tasks through the paired extension. Browserbase code and configuration remain available for existing tasks and older clients while the hosted H workflow is verified. The Chrome bridge uses existing task storage, so it requires no new database migration.
 
-The packaged extension recognizes the existing Vercel origin and local development on port 3000. To add a custom app origin, set `UNTANGLE_APP_ORIGINS` to a comma-separated list of exact origins before building the extension. Allow the same app origin in the backend’s `APP_ORIGINS` and Clerk configuration. Chrome requests permission for each chosen provider website. Browser commands stay scoped to the task tab and its starting origin.
+Run `npm run extension:build` and `npm run extension:test` with a current Chrome for Testing build. Set `CHROMIUM_TEST_EXECUTABLE` to use a specific executable. The smoke test opens the actual side panel and checks that the dashboard receives pixels from the assigned provider tab.
 
-## Demonstrate the full flow
-
-1. Set `LIVE_BROWSER_LOCAL_FIXTURE=true` locally, then start Next.js and FastAPI using the [local setup](../README.md#local-setup).
-2. From the repo root run `python -m http.server 4173 --bind 127.0.0.1 --directory extension/fixture`. This fixture has no account or paid subscription.
-3. In an authenticated workspace, add a subscription with website `http://127.0.0.1:4173/`. Start live cancellation. Watch H request a page observation, navigate to **Manage membership**, and ask you to review the terms.
-4. Click **Confirm cancellation** in the provider tab. In Untangle select **I confirmed on the provider site**. The fixture receipt should verify, the provider tab should close, and the subscription and savings forecast should refresh.
-5. To test sign-in handoff, create a separate fixture subscription at `http://127.0.0.1:4173/sign-in.html`. Enter a dummy value in the fixture’s password field and select **I’m ready** in Untangle after the fixture opens the membership page.
-
-For a real provider test, use the provider’s HTTPS billing or membership-management URL. When Grammarly’s homepage is saved, Untangle opens its subscription settings. If a site sends you to a different domain for billing, save that billing URL and start a new task. Untangle checks for explicit cancellation confirmations and leaves unfamiliar outcomes unverified.
-
-## Deploy with the existing services
-
-1. Deploy the updated FastAPI code to Render with the H settings above. The existing start command runs the additive Alembic migration before serving requests.
-2. Keep Vercel’s `FASTAPI_URL` pointed at the Render service. Optionally configure `NEXT_PUBLIC_UNTANGLE_EXTENSION_ID` for a fixed demo build, then redeploy Next.js. Put the H key on Render.
-3. Build and load the extension on the demo computer using the exact deployed app and provider origins. Run the fixture locally before enabling a real provider.
-
-## Browser tool boundaries
-
-The extension sends bounded, redacted visible page text and short-lived element references. Browser tools navigate permitted same-origin informational links, scroll, and highlight controls. Forms, ambiguous controls and the final cancellation click require manual interaction. H never receives cookies, typed credentials, raw HTML or browser history. Selected observations travel through FastAPI to H for inference. Verification requires a supported receipt after customer confirmation. Untangle distinguishes immediate cancellation, scheduled cancellation and renewal disabled. The savings metric is an annual forecast based on the recorded subscription cost.
-
-## Test the extension
-
-With ports 3000 and 4173 free, install Chrome for Testing with `npx playwright install chromium --no-shell`, then run `npm run extension:build` and `npm run extension:test`. The smoke test uses an isolated profile, the harmless fixture, and a test-only loopback permission. It exercises the extension without a Clerk account or an H API key. The authenticated backend test uses a simulated H transport to exercise ownership, tool-result handling, confirmation and savings updates.
+From the backend directory, set `TEST_DATABASE_URL` to a migrated test database, `EXTENSION_TEST_NODE` to the Node executable, and `CHROMIUM_TEST_EXECUTABLE` to Chrome. Run `python -m pytest` to exercise real Chrome, FastAPI, PostgreSQL, the WebSocket and fixture H tool calls. A separate hosted H run requires an H key and a signed-in account.
