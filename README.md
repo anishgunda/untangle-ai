@@ -21,7 +21,7 @@ python -m alembic -c backend/alembic.ini upgrade head
 
 From the `backend` directory, run `python -m untangle`. In a second terminal at the repository root, run `npm run dev`. The launcher uses a compatible asyncio loop on Windows.
 
-- Open [Untangle AI sign-in](http://localhost:3000/sign-in). **Try Interactive Demo** works once PostgreSQL and the demo signing secret are configured.
+- Open [Untangle AI](http://localhost:3000). Use **Sign in**, **Sign up**, or **Try the demo** to enter the workspace. The interactive demo works once PostgreSQL and the demo signing secret are configured.
 - Open [FastAPI API documentation](http://127.0.0.1:8000/api/v1/docs) or [the readiness check](http://127.0.0.1:8000/api/v1/health).
 
 ## Clerk and hosting
