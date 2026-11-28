@@ -126,7 +126,7 @@ function LiveWorkspace({ item, initial, providerUrl, requested, children }: {
         setError(cause instanceof Error ? cause.message : "Live cancellation could not continue.");
       }
     }
-    timeout = window.setTimeout(() => void loop(), 2000);
+    timeout = window.setTimeout(() => void loop(), status === "starting" ? 0 : 2000);
     return () => { abort.abort(); window.clearTimeout(timeout); };
   }, [connected, held, id, pending, refresh, status, taskId, update]);
 

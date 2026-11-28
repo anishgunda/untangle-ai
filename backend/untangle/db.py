@@ -13,7 +13,7 @@ def database_engine(value: str, *, pool_size: int = 5):
     url = make_url(value.replace("postgres://", "postgresql://", 1))
     url = url.set(drivername="postgresql+psycopg").difference_update_query(["pgbouncer", "schema"])
     return create_async_engine(url, pool_pre_ping=True, pool_size=pool_size, max_overflow=0, hide_parameters=True,
-                               connect_args={"prepare_threshold": None, "connect_timeout": 5})
+                               connect_args={"prepare_threshold": None, "connect_timeout": 5, "client_encoding": "UTF8"})
 
 
 @lru_cache

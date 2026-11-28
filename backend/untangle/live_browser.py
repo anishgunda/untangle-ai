@@ -152,6 +152,10 @@ async def change(ctx, task, status, message, **values):
     return row
 
 
+def uses_restored_extension(run):
+    return run["browserMode"] == "extension" and not (run["pageContext"] or {}).get("bridge")
+
+
 async def view(ctx, task, run):
     payload = await task_view(ctx, task)
     payload["approval"] = (dict(payload["approval"], title="Review and confirm on provider website")
@@ -201,7 +205,11 @@ async def current(db: Tx, owner: Viewer, subscription_id: UUID):
                .where(LiveBrowserRun.c.workspaceId == owner.id, LiveBrowserRun.c.subscriptionId == subscription_id)
                .order_by(CancellationTask.c.createdAt.desc()).limit(1))).scalar_one_or_none()
     ctx = AgentContext(db, owner)
-    task = (await view(ctx, *(await run_for(ctx, task_id))))["data"] if task_id else None
+    task = None
+    if task_id:
+        row, run = await run_for(ctx, task_id)
+        if uses_restored_extension(run) or row["status"] in TERMINAL:
+            task = (await view(ctx, row, run))["data"]
     return {"data": {"available": message is None, "providerUrl": destination, "message": message, "task": task}}
 
 
@@ -220,7 +228,10 @@ async def start(db: Tx, owner: Viewer, body: Start):
         raise ApiError(409, "already_cancelled", "This subscription is cancelled or already has renewal disabled.")
     existing = await active_task(ctx, item["id"])
     if existing:
-        return await view(ctx, *(await run_for(ctx, existing)))
+        task, run = await run_for(ctx, existing, lock=True)
+        if uses_restored_extension(run):
+            return await view(ctx, task, run)
+        await stop(ctx, task, run)
     at = now()
     task = (await db.execute(insert(CancellationTask).values(
         workspaceId=owner.id, subscriptionId=item["id"], providerUrl=destination, mode="live", status="starting",
@@ -262,6 +273,8 @@ async def poll(db: Tx, owner: Viewer, task_id: UUID, body: Grant):
     ctx = AgentContext(db, owner)
     task, run = await run_for(ctx, task_id, lock=True)
     authorize(run, body.capability)
+    if not uses_restored_extension(run):
+        raise ApiError(409, "browser_mode", "Restart cancellation in the restored Chrome extension.")
     if task["status"] not in ("starting", "running", "verifying") or run["pending"]:
         return await view(ctx, task, run)
     if not run["sessionId"]:
@@ -356,6 +369,8 @@ async def result(db: Tx, owner: Viewer, task_id: UUID, body: BrowserResult):
     ctx = AgentContext(db, owner)
     task, run = await run_for(ctx, task_id, lock=True)
     authorize(run, body.capability)
+    if not uses_restored_extension(run):
+        raise ApiError(409, "browser_mode", "Restart cancellation in the restored Chrome extension.")
     pending = run["pending"]
     if body.callId in run["answered"]:
         return await view(ctx, task, run)
@@ -382,6 +397,8 @@ async def control(db: Tx, owner: Viewer, task_id: UUID, body: Control):
     if not compare_digest(run["capability"], body.capability):
         raise missing("Live cancellation")
     status, action = task["status"], body.action
+    if action != "stop" and not uses_restored_extension(run):
+        raise ApiError(409, "browser_mode", "Restart cancellation in the restored Chrome extension.")
     pending = run["pending"]
     if action == "stop":
         task = await stop(ctx, task, run)

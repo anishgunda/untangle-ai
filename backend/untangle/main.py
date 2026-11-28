@@ -6,6 +6,8 @@ from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
 
+from os import getenv
+
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -48,9 +50,11 @@ def data(payload):
 
 
 @router.get("/health")
-async def health(request: Request):
+async def health(request: Request, response: Response):
     async with sessions().begin() as tx:
         await tx.execute(text("SELECT 1"))
+    if revision := getenv("RENDER_GIT_COMMIT"):
+        response.headers["X-Untangle-Revision"] = revision
     return data({"status": "ok", "hAgents": request.app.state.h_agents})
 
 

@@ -153,6 +153,20 @@ AgentApproval = Table(
     ForeignKeyConstraint(["workspaceId","taskId"], ["untangle.CancellationTask.workspaceId","untangle.CancellationTask.id"], name="AgentApproval_workspaceId_taskId_fkey", ondelete="CASCADE", onupdate="CASCADE"),
 )
 
+ProviderCancellationRoute = Table(
+    "ProviderCancellationRoute", metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True, default=uuid4),
+    Column("provider_domain", String(253), nullable=False, unique=True),
+    Column("route_url", String(300), nullable=False),
+    Column("verification_status", String(16), nullable=False),
+    Column("success_count", Integer, nullable=False),
+    Column("failure_count", Integer, nullable=False),
+    Column("last_verified_at", TIMESTAMP(timezone=True), nullable=False),
+    Column("created_at", TIMESTAMP(timezone=True), nullable=False),
+    Column("updated_at", TIMESTAMP(timezone=True), nullable=False),
+    CheckConstraint("verification_status IN ('verified', 'stale')", name="ProviderCancellationRoute_status_valid"),
+)
+
 LiveBrowserRun = Table(
     "LiveBrowserRun", metadata,
     Column("taskId", UUID(as_uuid=True), primary_key=True),
@@ -161,6 +175,11 @@ LiveBrowserRun = Table(
     Column("capability", String(64), nullable=False),
     Column("expiresAt", TIMESTAMP(precision=3), nullable=False),
     Column("sessionId", String(80)),
+    Column("browserMode", String(16), nullable=False, server_default=text("'extension'")),
+    Column("browserSessionId", String(80)),
+    Column("browserTargetId", String(80)),
+    Column("pageContext", JSONB),
+    Column("discovery", JSONB),
     Column("pending", JSONB),
     Column("answered", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
     Column("outcome", String(24)),

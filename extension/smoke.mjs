@@ -36,7 +36,7 @@ let context;
 try {
   await Promise.all([listen(dashboard, 3000), listen(fixture, 4173)]);
   context = await chromium.launchPersistentContext(resolve(profileDir, "profile"), {
-    executablePath: chromium.executablePath(),
+    executablePath: process.env.CHROMIUM_TEST_EXECUTABLE || chromium.executablePath(),
     args: ["--disable-extensions-except=" + extension, "--load-extension=" + extension],
     ignoreDefaultArgs: ["--disable-extensions"],
     headless: true,
