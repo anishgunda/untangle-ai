@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import JSONResponse, RedirectResponse
 from svix.webhooks import Webhook, WebhookVerificationError
 
-from . import extension_bridge
+from . import budget, extension_bridge
 from . import analytics, live_browser, records
 from .agent import AgentContext, active_task, get_provider
 from .config import settings
@@ -355,6 +355,7 @@ def create_app() -> FastAPI:
     app.include_router(router)
     app.include_router(live_browser.router)
     app.include_router(extension_bridge.router)
+    app.include_router(budget.router)
     app.add_middleware(RequestGuards)
     app.add_middleware(CORSMiddleware, allow_origins=list(settings().origins), allow_credentials=True,
                        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],

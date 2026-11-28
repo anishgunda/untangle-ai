@@ -12,6 +12,7 @@ declare const chrome: {
     unsplit?: (splitViewId: number) => Promise<void>;
     query(options: { windowId: number; url: string }): Promise<ChromeTab[]>;
     get(id: number): Promise<ChromeTab>;
+    move(id: number, options: {index: number}): Promise<ChromeTab>;
     remove(id: number): Promise<void>;
     update(id: number, options: { active?: boolean; url?:string }): Promise<ChromeTab>;
     onRemoved: { addListener(handler: (id: number) => void): void };

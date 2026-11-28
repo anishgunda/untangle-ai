@@ -5,7 +5,7 @@ export type BrowserOutcome = "immediate" | "scheduled" | "renewal_disabled" | "u
 export type BrowserCommand = { id: string; tool: string; element?: string; direction?: "up" | "down" };
 export type LiveTask = CancellationTask & {
   providerUrl: string; capability: string; expiresAt: string; command: BrowserCommand | null; outcome: BrowserOutcome | null;
-  browserMode?: "extension" | "cloud"; browserReady?: boolean; paired?: boolean;
+  browserMode?: "extension" | "cloud"; browserReady?: boolean; paired?: boolean; batched?: boolean;
   discovery?: BrowserDiscovery | null;
   phase?: string | null;
   blockedReason?: string | null;
@@ -61,6 +61,6 @@ export function taskMessage<T>(id: string, task: LiveTask, type: string, payload
   return browserMessage<T>(id, { type, taskId: task.id, capability: task.capability, ...payload });
 }
 
-export function openTask(id: string, task: LiveTask, reuseProviderTab: boolean) {
-  return taskMessage<{ split: boolean; connected?:boolean }>(id, task, "start", { url: task.providerUrl, expiresAt: task.expiresAt, reuseProviderTab });
+export function openTask(id: string, task: LiveTask, reuseProviderTab: boolean, background = false) {
+  return taskMessage<{ split: boolean; connected?:boolean }>(id, task, "start", { url: task.providerUrl, expiresAt: task.expiresAt, reuseProviderTab, background, batch: task.batched });
 }

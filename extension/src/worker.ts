@@ -45,7 +45,21 @@ async function existingProviderTab(url: URL, opener: ChromeTab) {
 async function handle(msg: Record<string, unknown>, sender: ExternalSender, app: string) {
   const tab = sender.tab!;
   const opener = tab.id!;
-  if (msg.type === "ping") return { instance: await instance(), splitSupported: typeof chrome.tabs.createSplit === "function", dynamicProviders: true, reuseProviderTab: true };
+  if (msg.type === "ping") return { instance: await instance(), splitSupported: typeof chrome.tabs.createSplit === "function", batchSupported: true, dynamicProviders: true, reuseProviderTab: true };
+  if (msg.type === "batchPermission") {
+    if (!Array.isArray(msg.urls) || !msg.urls.length || msg.urls.length > 30) throw Error("Choose up to 30 providers.");
+    const urls = msg.urls.map(value => providerUrl(text(value)));
+    if (urls.some(url => !url)) throw Error("Every subscription needs a supported provider website.");
+    const missing = [];
+    for (const url of urls) {
+      if (url && !await chrome.permissions.contains({origins:[hostPattern(url)]})) missing.push(url.origin);
+    }
+    if (!missing.length || msg.checkOnly === true) return {permission:!missing.length};
+    const target = new URL("permissions.html", chrome.runtime.getURL(chrome.runtime.getManifest().background.service_worker));
+    for (const origin of new Set(missing)) target.searchParams.append("origin", origin);
+    await chrome.windows.create({url:target.href,type:"popup",width:450,height:430});
+    return {permission:false};
+  }
   const needsProvider = msg.type === "start" || msg.type === "permission";
   const url = needsProvider ? providerUrl(text(msg.url)) : null;
   if (needsProvider && (!url || (url.protocol !== "https:" && !["localhost", "127.0.0.1"].includes(new URL(app).hostname)))) {
@@ -74,12 +88,35 @@ async function handle(msg: Record<string, unknown>, sender: ExternalSender, app:
   if (msg.type === "start" && url) {
     if (prior) {
       if (prior.closed || prior.expiresAt <= Date.now()) throw Error("The provider tab is closed or expired. Stop the task and start again.");
-      const provider = await chrome.tabs.get(prior.tabId);
-      const split = (provider.splitViewId ?? -1) >= 0 && provider.splitViewId === tab.splitViewId;
+      let provider = await chrome.tabs.get(prior.tabId);
+      const dashboard = await chrome.tabs.get(opener);
+      let split = (provider.splitViewId ?? -1) >= 0 && provider.splitViewId === dashboard.splitViewId;
+      if (!split && msg.batch === true && msg.background !== true && chrome.tabs.createSplit &&
+          chrome.tabs.unsplit && dashboard.windowId === provider.windowId && (provider.splitViewId ?? -1) < 0) {
+        try {
+          const occupied = dashboard.splitViewId ?? -1;
+          if (occupied >= 0) {
+            const tasks = await chrome.storage.session.get();
+            const sibling = Object.entries(tasks).find(([name,value]) =>
+              /^task:[a-f0-9-]{36}$/.test(name) && (value as Run).openerId === opener &&
+              (value as Run).reusedSplitId === occupied);
+            if (!sibling) return {split, connected:connected(key)};
+            await chrome.tabs.unsplit(occupied);
+          }
+          if (provider.index !== dashboard.index + 1) {
+            provider = await chrome.tabs.move(provider.id!, {
+              index: provider.index < dashboard.index ? dashboard.index : dashboard.index + 1,
+            });
+          }
+          const splitId = await chrome.tabs.createSplit([opener, provider.id!]);
+          await write(key,{...prior,reusedSplitId:splitId});
+          split = true;
+        } catch { /* The existing tab remains available as a fallback. */ }
+      }
       return { split, connected: connected(key) };
     }
     const expiresAt = Date.parse(text(msg.expiresAt));
-    if (!Number.isFinite(expiresAt) || expiresAt <= Date.now() || expiresAt > Date.now() + 16 * 60_000) throw Error("The task grant expired.");
+    if (!Number.isFinite(expiresAt) || expiresAt <= Date.now() || expiresAt > Date.now() + (msg.batch === true ? 24 * 60 + 1 : 16) * 60_000) throw Error("The task grant expired.");
     if (!await chrome.permissions.contains({ origins: [hostPattern(url)] })) throw Error("Grant provider access first.");
     const params = { url: url.href, windowId: tab.windowId, index: tab.index + 1 };
     let providerTab: ChromeTab;
@@ -97,10 +134,11 @@ async function handle(msg: Record<string, unknown>, sender: ExternalSender, app:
         reusedSplitId = await chrome.tabs.createSplit(pair).catch(() => undefined);
         split = reusedSplitId !== undefined;
       }
-    } else if (chrome.tabs.createSplit && (tab.splitViewId ?? -1) < 0) {
+    } else if (msg.background !== true && chrome.tabs.createSplit && (tab.splitViewId ?? -1) < 0) {
       try {
         providerTab = await chrome.tabs.create({ ...params, active: false, splitWithTabId: opener });
         split = (providerTab.splitViewId ?? -1) >= 0;
+        if (split) reusedSplitId = providerTab.splitViewId;
       } catch {
         providerTab = await chrome.tabs.create({ ...params, active: false });
       }

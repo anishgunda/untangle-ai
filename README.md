@@ -24,6 +24,14 @@ Untangle AI helps people track recurring subscriptions, understand what they cos
 
 The Chrome prototype adds a view-only mirror beside agent activity. Sign-in, security checks and the final click use the native provider tab. Existing Browserbase tasks retain their original browser mode. [Browser setup and controls](docs/live-cancellation.md)
 
+## Monthly budget and batch cancellation
+
+In the dashboard, save a monthly target and list services you want to keep. H suggests cancellations and Untangle calculates the projected savings from the tracked billing cycles. Review the selection before starting. Batch cancellation uses extension 0.4.0 or later and requires Chrome provider access. Keep an Untangle workspace tab open in the paired browser while the queue runs.
+
+Up to three H sessions run at a time across the app. Set `HAI_CONCURRENCY` lower if your account has fewer slots. **Preview agent** opens the existing cancellation workspace and attaches its provider tab to Split View when Chrome supports it. The customer approves and performs the final action for each provider.
+
+Use **Import recurring charges** for a CSV with Date, Merchant or Description, Amount, and optionally Currency. Untangle reads the file in the browser. Review and save each draft individually.
+
 ## Stack and deployment
 
 | Layer | Technology |

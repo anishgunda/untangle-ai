@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     demo_session_secret: str = ""
     demo_cookie_secure: bool = True
     hai_api_key: str = ""
+    hai_concurrency: int = 3
     hai_api_base_url: str = "https://agp.eu.hcompany.ai"
     hai_model: str = ""
     live_browser_local_fixture: bool = False

@@ -763,3 +763,81 @@ async def test_paired_route_lookup_and_fallback(api, monkeypatch):
     finally:
         async with sessions().begin() as db:
             await db.execute(delete(ProviderCancellationRoute).where(ProviderCancellationRoute.c.provider_domain == host))
+
+@pytest.mark.asyncio
+async def test_budget_batch_reuses_four_tasks_and_admits_three(api, monkeypatch):
+    from untangle import live_browser as live
+    from untangle.models import LiveBrowserRun
+
+    client, prefix, _, _ = api
+    monkeypatch.setenv("HAI_API_KEY", "fixture")
+    monkeypatch.setenv("HAI_CONCURRENCY", "3")
+    settings.cache_clear()
+    headers = auth(prefix + "_budget") | {"Origin": ORIGIN}
+    outsider = auth(prefix + "_outsider") | {"Origin": ORIGIN}
+    base = API + "/budget"
+    subscriptions = [
+        result(await client.post(API + "/subscriptions", headers=headers,
+            json=PRICE | {"provider": f"Batch provider {index}", "website": f"https://vendor{index}.example/billing"}), 201)
+        for index in range(4)
+    ]
+    budget = {"currency": "GBP", "targetMinor": 3000, "preferences": "Keep Batch provider 1"}
+    result(await client.put(base, headers=headers, json=budget), 200)
+    assert result(await client.get(base, headers=headers), 200)["budget"] == budget
+    assert result(await client.get(base, headers=outsider), 200)["budget"] is None
+    from untangle import budget as planner
+
+    async def plan_h(method, path, body=None, **_kwargs):
+        if method == "POST":
+            payload = json.loads(body["messages"])
+            assert payload["keepPreferences"] == budget["preferences"]
+            assert subscriptions[1]["id"] not in {entry["id"] for entry in payload["subscriptions"]}
+            return {"id": str(uuid4())}
+        if path.endswith("/status"):
+            return {"status": "completed"}
+        return {"latest_answer": json.dumps([
+            {"id": subscriptions[0]["id"], "reason": "You can skip this plan."},
+            {"id": subscriptions[1]["id"], "reason": "This plan is protected."},
+        ])}
+
+    monkeypatch.setattr(planner, "h_request", plan_h)
+    recommendations = result(await client.post(base + "/suggestions", headers=headers, json=budget), 200)
+    assert [entry["id"] for entry in recommendations] == [subscriptions[0]["id"]]
+
+    started = []
+    async def start_h(task_id):
+        await asyncio.sleep(.025)
+        started.append(str(task_id))
+        return str(uuid4())
+    async def h_request(_method, _path, _body=None):
+        return {"status": "running"}
+    monkeypatch.setattr(live, "start_h_session", start_h)
+    monkeypatch.setattr(live, "h_request", h_request)
+    request_body = {"requestId": str(uuid4()), "subscriptionIds": [item["id"] for item in subscriptions],
+                    "pairing": {"extension": "a" * 32, "instance": "1" * 64}}
+    tasks = result(await client.post(base + "/cancellations", headers=headers, json=request_body), 200)
+    repeated = result(await client.post(base + "/cancellations", headers=headers, json=request_body), 200)
+    assert [task["id"] for task in tasks] == [task["id"] for task in repeated]
+    assert all(task["status"] == "created" and task["batched"] for task in tasks)
+    assert not result(await client.get(base + "/cancellations", headers=outsider), 200)
+
+    # Simulate the four provider tabs acknowledging the real pairing handshake.
+    async with sessions().begin() as db:
+        for task in tasks:
+            row = await db.scalar(select(LiveBrowserRun.c.pageContext).where(LiveBrowserRun.c.taskId == UUID(task["id"])))
+            row["bridge"]["socket"] = "fixture"
+            await db.execute(update(LiveBrowserRun).where(LiveBrowserRun.c.taskId == UUID(task["id"])).values(pageContext=row))
+    async def invoke(task, operation="poll", **body):
+        response = await client.post(API + "/live-cancellations/" + task["id"] + "/" + operation,
+            headers=headers, json={"capability": task["capability"], **body})
+        return result(response, 200)
+
+    for _ in range(3):
+        await asyncio.gather(*(invoke(task) for task in tasks))
+    visible = result(await client.get(base + "/cancellations", headers=headers), 200)
+    assert len(started) == 3
+    queued = next(task for task in visible if task["status"] == "created")
+    running = next(task for task in visible if task["status"] == "running")
+    await invoke(running, "control", action="stop")
+    assert (await invoke(queued))["status"] == "running"
+    assert len(started) == 4 and len(set(started)) == 4

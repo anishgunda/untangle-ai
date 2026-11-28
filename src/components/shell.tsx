@@ -7,6 +7,7 @@ import { Bell, CalendarClock, ChevronDown, CircleHelp, Command, LayoutDashboard,
 import { useEffect, useState, type ReactNode } from "react";
 import { differenceInCalendarDays } from "date-fns";
 import { Toaster } from "sonner";
+import { BatchRunner } from "@/features/cancellation/batch-runner";
 import { WorkspaceProvider, useWorkspace } from "@/hooks/workspace";
 import { renewals, scopedActive, opportunities, renewalLabel } from "@/lib/finance";
 import { workspaceService } from "@/services";
@@ -131,5 +132,5 @@ function ShellContent({ children, mode }: { children: ReactNode; mode: "account"
 }
 
 export function Shell({ children, mode }: { children: ReactNode; mode: "account" | "demo" }) {
-  return <WorkspaceProvider><ShellContent mode={mode}>{children}</ShellContent></WorkspaceProvider>;
+  return <WorkspaceProvider>{mode === "account" && <BatchRunner />}<ShellContent mode={mode}>{children}</ShellContent></WorkspaceProvider>;
 }

@@ -103,6 +103,7 @@ UserSettings = Table(
     Column("reminderDays", Integer),
     Column("appearance", AppearanceType, nullable=False, server_default=text("'light'")),
     Column("createdAt", TIMESTAMP(precision=3), nullable=False, server_default=text("CURRENT_TIMESTAMP")),
+    Column("monthlyBudget", JSONB),
     Column("updatedAt", TIMESTAMP(precision=3), nullable=False),
     ForeignKeyConstraint(["workspaceId"], ["untangle.Workspace.id"], name="UserSettings_workspaceId_fkey", ondelete="CASCADE", onupdate="CASCADE"),
 )
