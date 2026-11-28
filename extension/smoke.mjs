@@ -129,17 +129,38 @@ try {
     const status = await panelEval("document.querySelector('#status').textContent");
     assert.match(status,/Watch provider tab/,status);
     const {stream}=await send({type:"mirror",...fields});
-    const pixel=await page.evaluate(async stream=>{
-      const media=await navigator.mediaDevices.getUserMedia({audio:false,video:{mandatory:{chromeMediaSource:"tab",chromeMediaSourceId:stream}}});
-      const video=document.createElement("video"); video.muted=true; video.srcObject=media;document.body.append(video);
+    await page.evaluate(async stream=>{
+      const media = await navigator.mediaDevices.getUserMedia({audio:false,video:{mandatory:{chromeMediaSource:"tab",chromeMediaSourceId:stream}}});
+      const video = document.createElement("video");
+      video.muted = true;
+      video.srcObject = media;
+      document.body.append(video);
       await video.play();
-      await new Promise(ok=>video.requestVideoFrameCallback(ok));
-      const canvas=document.createElement("canvas"); canvas.width=video.videoWidth;canvas.height=video.videoHeight;
-      const ctx=canvas.getContext("2d");ctx.drawImage(video,0,0);
-      const pixel=[...ctx.getImageData(canvas.width>>1,canvas.height>>1,1,1).data];
-      media.getTracks().forEach(track=>track.stop());return pixel;
     },stream);
-    assert.ok(Math.abs(pixel[1]-128)<10 && Math.abs(pixel[0]-34)<10,"View-only mirror contains the actual provider pixels");
+    const frameHasColor = async rgb => page.waitForFunction(expected => {
+      const video = document.querySelector("video");
+      if (!video.videoWidth) return false;
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 1;
+      const drawing = canvas.getContext("2d");
+      drawing.drawImage(video, video.videoWidth >> 1, video.videoHeight >> 1, 1, 1, 0, 0, 1, 1);
+      const pixel = drawing.getImageData(0,0,1,1).data;
+      return expected.every((value,index) => Math.abs(pixel[index]-value)<10);
+    },rgb,{timeout:7000});
+    await frameHasColor([34,128,72]);
+    const before = await send({type:"tabState",...fields});
+    await provider.evaluate(() => {
+      document.querySelector("#show-billing").click();
+      document.body.style.background = "rgb(24, 64, 185)";
+    });
+    await frameHasColor([24,64,185]);
+    await provider.goto(fixtureOrigin + "/manage.html");
+    await provider.evaluate(() => { document.body.style.background = "rgb(155, 29, 87)"; });
+    const after = await send({type:"tabState",...fields});
+    assert.notEqual(before.revision,after.revision,"The bound provider tab changed documents");
+    await frameHasColor([155,29,87]);
+    await page.evaluate(() => document.querySelector("video").srcObject.getTracks().forEach(track => track.stop()));
+
   }
   if (integrated) {
     const invoke = (action,body={})=>api("/"+task.id+"/"+action,{capability:task.capability,...body});

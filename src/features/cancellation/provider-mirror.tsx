@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { taskMessage, type LiveTask } from "./local-browser";
 
 type Frame = { time: number; width: number; height: number };
-type TabState = { provider: string; authorized: boolean; loading: boolean };
+type TabState = { authorized: boolean; loading: boolean; revision?: string };
 
 export function ProviderMirror({ task, extension }: { task: LiveTask; extension: string }) {
   const video = useRef<HTMLVideoElement>(null);
@@ -18,47 +18,70 @@ export function ProviderMirror({ task, extension }: { task: LiveTask; extension:
   const [loading, setLoading] = useState(false);
   const [stale, setStale] = useState(false);
   const [error, setError] = useState("");
+  const allowed = task.status === "running" || task.status === "verifying";
 
   const release = useCallback(() => {
     request.current?.abort();
     capture.current?.getTracks().forEach(track => track.stop());
     capture.current = null;
+    if (video.current) video.current.srcObject = null;
   }, []);
   const stop = useCallback(() => {
     release();
     setWatching(false);
   }, [release]);
   useEffect(() => release, [release]);
+  useEffect(() => {
+    if (allowed) return;
+    stop();
+    setStill(null);
+    setFrame(null);
+  }, [allowed, stop]);
 
   useEffect(() => {
     if (!watching || !video.current) return;
     const element = video.current;
-    let last = 0;
+    let last = Date.now();
+    let lastDisplayed = 0;
+    let minimumFrameTime = last;
+    let revision: string | undefined;
+    let wasLoading = false;
     let cancelled = false;
     let callback: number;
     function received() {
       if (cancelled) return;
       const time = Date.now();
-      if (time - last >= 500) {
-        last = time;
+      if (time >= minimumFrameTime) setStale(false);
+      last = time;
+      if (time - lastDisplayed >= 500) {
         setFrame({ time, width: element.videoWidth, height: element.videoHeight });
+        lastDisplayed = time;
       }
       callback = element.requestVideoFrameCallback(received);
     }
     callback = element.requestVideoFrameCallback(received);
-    const timer = window.setInterval(async () => {
-      setStale(Date.now() - last > 3000);
+    let timer: number | undefined;
+    async function checkTab() {
       try {
         const state = await taskMessage<TabState>(extension, task, "tabState");
         if (cancelled) return;
+        if (!state.authorized) { stop(); return; }
+        if (state.loading && !wasLoading) minimumFrameTime = Date.now();
+        if (!state.loading && (wasLoading || (revision && state.revision !== revision))) {
+          minimumFrameTime = Date.now();
+        }
+        wasLoading = state.loading;
+        revision = state.revision;
         setLoading(state.loading);
-        if (!state.authorized) stop();
+        setStale(last < minimumFrameTime || Date.now() - last > 3000);
+        timer = window.setTimeout(() => void checkTab(), 750);
       } catch { if (!cancelled) stop(); }
-    }, 1500);
+    }
+    void checkTab();
     return () => {
       cancelled = true;
       element.cancelVideoFrameCallback(callback);
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
     };
   }, [extension, task.id, task.capability, watching, stop]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -79,8 +102,12 @@ export function ProviderMirror({ task, extension }: { task: LiveTask; extension:
       capture.current = media;
       video.current.srcObject = media;
       media.getVideoTracks()[0].onended = stop;
+      setFrame(null);
+      setStill(null);
+      setStale(true);
+      setError("");
+      setWatching(true);
       await video.current.play();
-      if (!attempt.signal.aborted) { setWatching(true); setStill(null); setError(""); }
     } catch (cause) {
       if (attempt.signal.aborted) return;
       stop();
@@ -102,13 +129,13 @@ export function ProviderMirror({ task, extension }: { task: LiveTask; extension:
     <header className="in-app-browser-heading"><h2>Provider tab</h2>
       <span>{still ? "Snapshot" : watching ? stale ? "Last received frame" : "Live · view only" : new URL(task.providerUrl).host}</span>
     </header>
-    <video ref={video} muted playsInline hidden={!watching} style={{width:"100%"}} />
+    <video ref={video} muted playsInline hidden={!watching || !allowed} style={{width:"100%", opacity:stale || loading ? 0.35 : 1}} />
     <canvas ref={snapshot} hidden={!still} style={{width:"100%"}} aria-label="Provider tab snapshot" />
     {details && <p className="muted">{details.width} × {details.height} · {new Date(details.time).toLocaleTimeString()}{loading && watching && " · Loading"}</p>}
     <div className="agent-actions">
       <Button onClick={() => void taskMessage(extension, task, "focus").catch(e => setError(e.message))}>Open provider tab</Button>
-      {watching ? <><Button onClick={freeze} disabled={!frame}>Keep snapshot</Button><Button onClick={stop}>Stop sharing</Button></> :
-        task.status === "running" && <Button onClick={() => void watch()}>Watch provider tab</Button>}
+      {watching ? <><Button onClick={freeze} disabled={!frame || stale || loading}>Keep snapshot</Button><Button onClick={stop}>Stop sharing</Button></> :
+        allowed && <Button onClick={() => void watch()}>Watch provider tab</Button>}
     </div>
     {!watching && <p className="muted">Use the provider tab for sign-in and final confirmation. To watch here, open the Untangle extension on that tab and select Share this tab.</p>}
     {error && <p role="status">{error}</p>}

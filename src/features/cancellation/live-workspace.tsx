@@ -338,7 +338,7 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
         <Button variant="ghost" onClick={() => void control("stop")} disabled={pending}>Stop</Button>
       </footer>
       </section>
-      {task.paired && split !== true && <ProviderMirror key={task.id + task.status} task={task} extension={id} />}
+      {task.paired && split !== true && <ProviderMirror key={task.id} task={task} extension={id} />}
       {cloud && <section className="panel in-app-browser" aria-label="Live browser">
         <header className="in-app-browser-heading"><h2>Live browser</h2>{manual && preview.data && <a className="text-link" href={preview.data.url} target="_blank" rel="noopener noreferrer">Open in new tab</a>}<span className="muted">{manual ? "You have control" : "Agent view"}</span></header>
         {preview.data && !previewDisconnected ? <iframe ref={frame} title={item.provider + " live browser"} src={preview.data.url}

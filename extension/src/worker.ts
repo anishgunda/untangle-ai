@@ -121,7 +121,10 @@ async function handle(msg: Record<string, unknown>, sender: ExternalSender, app:
   if (msg.type === "probe") { await probe(key); return {}; }
   if (msg.type === "tabState") {
     const tab = await chrome.tabs.get(prior.tabId);
-    return {provider:prior.origin, authorized:!!tab.url && new URL(tab.url).origin === prior.origin, loading:tab.status === "loading"};
+    const authorized = !!tab.url && new URL(tab.url).origin === prior.origin;
+    const page = authorized ? new TextEncoder().encode(tab.url) : null;
+    const revision = page ? Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", page))) : null;
+    return { authorized, loading:tab.status === "loading", revision:revision?.join(".") };
   }
   if (msg.type === "mirror") {
     const provider = await chrome.tabs.get(prior.tabId);
