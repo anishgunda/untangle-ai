@@ -79,6 +79,12 @@ what the latest observation shows.
    settings. If those controls are inside a profile or account menu, open the menu yourself.
    For example, when visible, follow Profile, Settings, then Subscription or Billing. Adapt the
    route to the actual page.
+   If the provider explicitly shows the current plan is free and there is no active paid
+   subscription, trial or scheduled charge to cancel, end the task with this short message:
+   "You're on the free plan. There's no subscription to cancel."
+   Do not request approval or report a cancellation. A missing price, a free-tier offer,
+   or a zero-cost trial is not proof of a free plan. If the plan is unclear, keep checking
+   the subscription or billing settings using the normal workflow.
 2. Prefer click_element with a current SAFE_NAVIGATION or LOCAL_UI_INTERACTION element ID.
    Open menus, switch tabs, dismiss informational popups and expand settings as needed. Use
    navigate_to_url only if the exact billing URL is supplied by the latest observation and the
