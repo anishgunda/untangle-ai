@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import { useState, type FormEvent } from "react";
 import Link from "next/link";
@@ -57,7 +57,7 @@ export function BudgetTracker({ currency, spend }: { currency: Currency; spend: 
           onChange={event => { setKeep(event.target.value); setSuggestions(undefined); }} />
       </label>
       <Button variant="primary" type="submit" disabled={pending || saved.isPending}>
-        {pending ? "Finding options..." : "Save and find savings"}
+        {pending ? "Finding options..." : "Find savings"}
       </Button>
     </form>
     <p className="muted">Current spend {money(spend, currency)}/mo
@@ -66,7 +66,7 @@ export function BudgetTracker({ currency, spend }: { currency: Currency; spend: 
     {(error || saved.isError) && <p role="alert" className="field-error">{error || "Could not load the saved budget."}</p>}
     {suggestions?.length === 0 && gap !== 0 && <p role="status" className="muted">No savings options found for these preferences.</p>}
     {suggestions && suggestions.length > 0 && <>
-      <p className="muted">Each option is a separate way to save.</p>
+      <p className="muted">Savings options</p>
       <div className="budget-options">
         {suggestions.map(group => <article className="budget-option" key={group.subscriptions.map(item => item.id).join(",")}>
           <h3>Save {money(group.annualSavingsMinor / 1200, currency)}/mo</h3>

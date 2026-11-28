@@ -784,15 +784,24 @@ async def test_budget_planner_returns_distinct_read_only_alternatives(api, monke
     assert result(await client.get(endpoint, headers=headers), 200) == body
     assert result(await client.get(endpoint, headers=other), 200) is None
 
+    context_call = {"id": "context", "tool_name": "get_budget_context", "args": {}}
+    sent = []
+    monkeypatch.setenv("HAI_MODEL", "configured-model")
+    settings.cache_clear()
+
     async def h(method, path, payload=None, **_kwargs):
+        if method == "POST" and path == "sessions":
+            assert payload["agent"]["environments"] == [] and payload["agent"]["model"] == "configured-model"
+            assert [entry["name"] for entry in payload["agent"]["tools"]] == ["get_budget_context"]
+            return {"id": str(uuid4())}
         if method == "POST":
-            context = json.loads(payload["messages"])
+            context = payload["result"]
             assert context["annualGapMinor"] == 24000
             assert spotify not in {item["id"] for item in context["subscriptions"]}
-            assert payload["agent"]["environments"] == [] and "tools" not in payload["agent"]
-            return {"id": str(uuid4())}
+            sent.append(context)
+            return {}
         if path.endswith("/status"):
-            return {"status": "completed"}
+            return {"status": "completed"} if sent else {"status": "awaiting_tool_results", "pending_tool_calls": [context_call]}
         return {"latest_answer": json.dumps([
             {"subscriptionIds": [gpt], "reason": "Keep Claude for overlapping tasks."},
             {"subscriptionIds": [gpt, gpt], "reason": "Duplicate option."},
@@ -811,3 +820,12 @@ async def test_budget_planner_returns_distinct_read_only_alternatives(api, monke
     async with sessions().begin() as db:
         assert not await db.scalar(select(LiveBrowserRun.c.taskId).where(
             LiveBrowserRun.c.subscriptionId.in_([UUID(item) for item in created])))
+
+
+    async def rejected(*_args, **_kwargs):
+        raise budget.ApiError(503, "h_agent_configuration", "Rejected")
+
+    monkeypatch.setattr(budget, "h_request", rejected)
+    fallback = result(await client.post(endpoint + "/suggestions", headers=headers, json=body), 200)
+    assert fallback and all(item["id"] != spotify for option in fallback for item in option["subscriptions"])
+    assert all(option["annualSavingsMinor"] >= 24000 for option in fallback)

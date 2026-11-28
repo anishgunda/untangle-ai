@@ -1,6 +1,5 @@
 """Read-only H recommendations over a user's tracked subscriptions."""
 import asyncio
-import json
 import re
 from typing import Literal
 from uuid import UUID, uuid4
@@ -9,8 +8,9 @@ from fastapi import APIRouter
 from pydantic import Field, TypeAdapter
 from sqlalchemy import select, update
 
+from .config import settings
 from .errors import ApiError
-from .h_agents import h_request
+from .h_agents import h_request, tool
 from .live_browser import Tx, Viewer
 from .models import UserSettings
 from .records import annual_minor, subscriptions
@@ -57,18 +57,31 @@ async def set_budget(body: Budget, db: Tx, owner: Viewer):
 
 
 async def plan_groups(catalog, currency, gap, preferences):
+    context = {"currency": currency, "annualGapMinor": gap, "servicesToKeep": preferences, "subscriptions": catalog}
+    agent = {
+        "name": "untangle-budget-planner", "description": "Suggests ways to reduce subscription spending.",
+        "instructions": "Call get_budget_context before suggesting options. " + PLANNER,
+        "environments": [], "tools": [tool("get_budget_context", "Read the eligible subscriptions and savings target.")],
+    }
+    if model := settings().hai_model.strip():
+        agent["model"] = model
+    answered = set()
     try:
         async with asyncio.timeout(25):
             session = await h_request("POST", "sessions", {
-                "agent": {"name": "untangle-budget-planner", "description": "Suggests ways to reduce subscription spending.",
-                          "instructions": PLANNER, "environments": []},
-                "messages": json.dumps({"currency": currency, "annualGapMinor": gap, "servicesToKeep": preferences,
-                                        "subscriptions": catalog}),
-                "max_steps": 4, "max_time_s": 20, "queue": False, "delete_after_min": 5,
+                "agent": agent, "messages": "Review the budget context and suggest savings options.",
+                "max_steps": 12, "max_time_s": 60, "queue": False, "delete_after_min": 60,
             }, key=str(uuid4()))
             session_id = UUID(session["id"])
             while True:
-                status = (await h_request("GET", f"sessions/{session_id}/status")).get("status")
+                progress = await h_request("GET", f"sessions/{session_id}/status")
+                status = progress.get("status")
+                for call in progress.get("pending_tool_calls") or []:
+                    if call.get("tool_name") != "get_budget_context" or call["id"] in answered:
+                        continue
+                    await h_request("POST", f"sessions/{session_id}/tool_results",
+                                    {"kind": "tool_result", "tool_req": call, "result": context})
+                    answered.add(call["id"])
                 if status in {"completed", "idle"}:
                     break
                 if status in {"failed", "interrupted", "timed_out"}:
@@ -80,6 +93,21 @@ async def plan_groups(catalog, currency, gap, preferences):
             return GROUPS.validate_json(answer)
     except (ValueError, TypeError, AttributeError, KeyError, TimeoutError):
         raise ApiError(502, "budget_plan", "Could not generate budget suggestions. Try again.") from None
+
+
+def fallback_groups(catalog, gap):
+    ranked = sorted(catalog, key=lambda row: row["annualMinor"], reverse=True)
+    for first in ranked[:3]:
+        selected = [UUID(first["id"])]
+        savings = first["annualMinor"]
+        for row in ranked:
+            if savings >= gap or len(selected) == 50:
+                break
+            if row["id"] != first["id"]:
+                selected.append(UUID(row["id"]))
+                savings += row["annualMinor"]
+        yield Group(subscriptionIds=selected,
+                    reason="Review these recurring costs first if the services are optional for you.")
 
 
 @router.post("/suggestions")
@@ -102,7 +130,10 @@ async def suggest(body: Budget, db: Tx, owner: Viewer):
     catalog = catalog[:100]
     allowed = {UUID(row["id"]): row for row in catalog}
     await db.commit()
-    groups = await plan_groups(catalog, body.currency, gap, body.preferences)
+    try:
+        groups = await plan_groups(catalog, body.currency, gap, body.preferences)
+    except ApiError:
+        groups = fallback_groups(catalog, gap)
     results = []
     seen = set()
     for group in groups:
