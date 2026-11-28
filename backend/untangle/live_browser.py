@@ -18,7 +18,7 @@ from .errors import ApiError, missing
 from .h_agents import h_request, start_h_session
 from .models import AgentApproval, AgentEvent, CancellationConfirmation, CancellationTask, LiveBrowserRun, Subscription
 from .records import audit, get_subscription, plan_filter, revision
-from .schemas import Input
+from .schemas import Envelope, Input
 from .security import Owner, iso, now, owner_for, throttle
 
 router = APIRouter(prefix="/api/v1/live-cancellations")
@@ -30,6 +30,7 @@ MESSAGES = {
 }
 SENSITIVE = re.compile(r"[^\s@]+@[^\s@]+|(?:\d[ .()-]?){7,}|https?://|\b(?:password|passcode|token|otp|secret)\s*[:=]\s*\S+", re.I)
 FIXTURE = "http://127.0.0.1:4173"
+GRAMMARLY = "https://account.grammarly.com/subscription"
 
 
 def clean(value: str) -> str:
@@ -39,20 +40,49 @@ def clean(value: str) -> str:
 def origin_for(value: str) -> str:
     try:
         parsed = urlsplit(value)
+        parsed.port
     except ValueError:
         return ""
     origin = f"{parsed.scheme}://{parsed.netloc}"
-    if parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.netloc != parsed.netloc.lower():
+    if not parsed.hostname or parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment:
         return ""
     return origin if parsed.scheme == "https" or origin == FIXTURE else ""
 
 
-def provider_origins() -> set[str]:
-    return {origin for value in settings().live_provider_origins.split(",") if (origin := origin_for(value.strip()))}
+def provider_destination(value: str) -> str | None:
+    origin = origin_for(value)
+    config = settings()
+    if not origin or origin.lower() in (item.lower() for item in config.origins):
+        return None
+    if origin == FIXTURE and not config.live_browser_local_fixture:
+        return None
+    parsed = urlsplit(value)
+    if origin.lower() in ("https://grammarly.com", "https://www.grammarly.com"):
+        return GRAMMARLY
+    if origin.lower() in ("https://amazon.com", "https://amazon.co.uk"):
+        return f"https://www.{parsed.netloc.lower()}{parsed.path or '/'}"
+    return f"{origin.lower()}{parsed.path or '/'}"
+
+
+def unavailable_message(website: str, destination: str | None) -> str | None:
+    if not website:
+        return "Add the provider’s website to this subscription before starting."
+    if not destination:
+        return "Use an HTTPS link to the provider’s website or billing page."
+    if not settings().hai_api_key:
+        return "The live cancellation service is unavailable right now."
+    return None
 
 
 class Start(Input):
     subscriptionId: UUID
+
+
+class LiveAvailability(Input):
+    available: bool
+    providerUrl: str | None
+    message: str | None
+    task: dict | None
 
 
 class Grant(Input):
@@ -161,17 +191,18 @@ async def stop(ctx, task, run):
     return await finish(ctx, task, run, "cancelled", message, "unverified")
 
 
-@router.get("/subscriptions/{subscription_id}")
+@router.get("/subscriptions/{subscription_id}", response_model=Envelope[LiveAvailability])
 async def current(db: Tx, owner: Viewer, subscription_id: UUID):
     item = await get_subscription(db, owner, subscription_id)
     url = item["websiteUrl"] or ""
-    configured = bool(settings().hai_api_key and origin_for(url) in provider_origins())
+    destination = provider_destination(url)
+    message = unavailable_message(url, destination)
     task_id = (await db.execute(select(LiveBrowserRun.c.taskId).join(CancellationTask)
                .where(LiveBrowserRun.c.workspaceId == owner.id, LiveBrowserRun.c.subscriptionId == subscription_id)
                .order_by(CancellationTask.c.createdAt.desc()).limit(1))).scalar_one_or_none()
     ctx = AgentContext(db, owner)
     task = (await view(ctx, *(await run_for(ctx, task_id))))["data"] if task_id else None
-    return {"data": {"available": configured, "task": task}}
+    return {"data": {"available": message is None, "providerUrl": destination, "message": message, "task": task}}
 
 
 @router.post("")
@@ -182,8 +213,9 @@ async def start(db: Tx, owner: Viewer, body: Start):
     await db.execute(select(Subscription.c.id).where(*plan_filter(owner), Subscription.c.id == body.subscriptionId).with_for_update())
     item = await get_subscription(db, owner, body.subscriptionId)
     url = item["websiteUrl"] or ""
-    if not settings().hai_api_key or origin_for(url) not in provider_origins():
-        raise ApiError(409, "provider_unavailable", "Live cancellation is not enabled for this provider.")
+    destination = provider_destination(url)
+    if message := unavailable_message(url, destination):
+        raise ApiError(409, "provider_unavailable", message)
     if item["status"] != "active" or not item["autoRenew"]:
         raise ApiError(409, "already_cancelled", "This subscription is cancelled or already has renewal disabled.")
     existing = await active_task(ctx, item["id"])
@@ -191,7 +223,7 @@ async def start(db: Tx, owner: Viewer, body: Start):
         return await view(ctx, *(await run_for(ctx, existing)))
     at = now()
     task = (await db.execute(insert(CancellationTask).values(
-        workspaceId=owner.id, subscriptionId=item["id"], providerUrl=url, mode="live", status="starting",
+        workspaceId=owner.id, subscriptionId=item["id"], providerUrl=destination, mode="live", status="starting",
         scenario="standard", stage="account", startedAt=at, updatedAt=at,
     ).returning(CancellationTask))).mappings().one()
     run = (await db.execute(insert(LiveBrowserRun).values(
@@ -277,12 +309,17 @@ def evidence_outcome(provider_url, evidence):
                                     "Your Prime membership will not renew": "renewal_disabled"},
     }
     for line in evidence:
+        candidate = line.strip().rstrip(".")
         for phrase, outcome in patterns.get(origin, {}).items():
-            candidate = line.strip().rstrip(".")
             if candidate.casefold() == phrase.casefold():
                 return outcome, phrase
             if phrase.endswith(" on") and re.fullmatch(re.escape(phrase) + r" [A-Za-z0-9 ,/-]{3,30}", candidate, re.I):
                 return outcome, phrase
+        if origin and re.fullmatch(
+            r"Your subscription (?:will not renew|has been cancel(?:l)?ed)|Your subscription auto-renewal is (?:off|disabled)",
+            candidate, re.I,
+        ):
+            return "renewal_disabled", candidate
     return None
 
 
@@ -295,9 +332,12 @@ async def verify(ctx, task, run, evidence):
     values = {"autoRenew": False, "updatedAt": at}
     if outcome == "immediate":
         values.update(status="cancelled", cancelledAt=at)
+    saved = await get_subscription(ctx.db, ctx.owner, task["subscriptionId"])
+    if provider_destination(saved["websiteUrl"] or "") != provider_destination(task["providerUrl"]):
+        raise ApiError(409, "subscription_changed", "The subscription website changed during this task. Review the provider directly.")
     item = (await ctx.db.execute(update(Subscription).where(*plan_filter(ctx.owner),
             Subscription.c.id == task["subscriptionId"], Subscription.c.status == "active",
-            Subscription.c.websiteUrl == task["providerUrl"]).values(**values).returning(Subscription))).mappings().one_or_none()
+            Subscription.c.websiteUrl == saved["websiteUrl"]).values(**values).returning(Subscription))).mappings().one_or_none()
     if item is None:
         raise ApiError(409, "subscription_changed", "The subscription changed during this task. Review the provider directly.")
     await revision(ctx.db, item, at)

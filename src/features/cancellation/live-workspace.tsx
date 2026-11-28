@@ -8,7 +8,7 @@ import { Modal, markModalTrigger } from "@/components/ui/dialog";
 import { useWorkspace } from "@/hooks/workspace";
 import { isTerminal } from "@/lib/task-status";
 import type { Subscription } from "@/types/domain";
-import { browserMessage, liveCancellation, openTask, taskMessage, type Control, type LiveTask } from "./local-browser";
+import { browserMessage, liveCancellation, openTask, taskMessage, type Control, type LiveAvailability, type LiveTask } from "./local-browser";
 
 const statusLabels = {
   created: "Ready", starting: "Connecting to H Agents", running: "Navigating provider", waiting_for_login: "Your turn",
@@ -20,14 +20,14 @@ export function AccountCancellation({ item, requested, children }: {
   item: Subscription; requested: boolean; children: (launch: () => void) => ReactNode;
 }) {
   const [showUnavailable, setShowUnavailable] = useState(requested);
-  const lookup = useQuery({ queryKey: ["live-cancellation", item.id],
+  const lookup = useQuery({ queryKey: ["live-cancellation", item.id, item.website],
     queryFn: ({ signal }) => liveCancellation.current(item.id, signal), staleTime: 30_000 });
   if (lookup.isPending) return children(() => undefined);
   if (!lookup.data?.available && (!lookup.data?.task || isTerminal(lookup.data.task.status))) {
     return <>
       {children(() => { markModalTrigger(); setShowUnavailable(true); })}
       <Modal open={showUnavailable} onOpenChange={setShowUnavailable} title="Cancel with Untangle"
-        description={lookup.isError ? "Untangle could not check live cancellation availability." : "Live cancellation is unavailable for this subscription."}>
+        description={lookup.isError ? "Untangle could not check live cancellation availability." : lookup.data?.message ?? "Live cancellation is unavailable for this subscription."}>
         <footer className="modal-footer">
           <Button onClick={() => setShowUnavailable(false)}>Go back</Button>
           {item.website && <Button asChild variant="primary">
@@ -38,11 +38,11 @@ export function AccountCancellation({ item, requested, children }: {
     </>;
   }
   if (!lookup.data) return null;
-  return <LiveWorkspace key={item.id} initial={lookup.data.task} item={item} requested={requested}>{children}</LiveWorkspace>;
+  return <LiveWorkspace key={item.id} initial={lookup.data.task} item={item} providerUrl={lookup.data.providerUrl ?? item.website} requested={requested}>{children}</LiveWorkspace>;
 }
 
-function LiveWorkspace({ item, initial, requested, children }: {
-  item: Subscription; initial: LiveTask | null; requested: boolean; children: (launch: () => void) => ReactNode;
+function LiveWorkspace({ item, initial, providerUrl, requested, children }: {
+  item: Subscription; initial: LiveTask | null; providerUrl: string; requested: boolean; children: (launch: () => void) => ReactNode;
 }) {
   const { refresh } = useWorkspace();
   const cache = useQueryClient();
@@ -62,9 +62,9 @@ function LiveWorkspace({ item, initial, requested, children }: {
   const update = useCallback((value: LiveTask) => {
     latest.current = value;
     setTask(value);
-    cache.setQueryData<{ available: boolean; task: LiveTask | null }>(["live-cancellation", item.id],
+    cache.setQueryData<LiveAvailability>(["live-cancellation", item.id, item.website],
       previous => previous && { ...previous, task: value });
-  }, [cache, item.id]);
+  }, [cache, item.id, item.website]);
   const terminal = task ? isTerminal(task.status) : true;
   const active = Boolean(task && !terminal);
   const taskId = task?.id;
@@ -128,7 +128,8 @@ function LiveWorkspace({ item, initial, requested, children }: {
   }, [connected, held, id, pending, refresh, status, taskId, update]);
 
   async function connect(nextId = id) {
-    await browserMessage(nextId, { type: "ping" });
+    const connection = await browserMessage<{ dynamicProviders?: boolean }>(nextId, { type: "ping" });
+    if (!connection.dynamicProviders) throw Error("Update the Untangle Chrome extension to version 0.2.0 and reload this page.");
     localStorage.setItem("untangle.extension.id", nextId);
     setConnected(true);
   }
@@ -140,7 +141,7 @@ function LiveWorkspace({ item, initial, requested, children }: {
     setError("");
     try {
       await connect();
-      const access = await browserMessage<{ permission: boolean }>(id, { type: "permission", url: item.website });
+      const access = await browserMessage<{ permission: boolean }>(id, { type: "permission", url: providerUrl });
       if (!access.permission) {
         setError("Allow provider access in the Chrome permission window, then select Start cancellation again.");
         return;
@@ -241,7 +242,7 @@ function LiveWorkspace({ item, initial, requested, children }: {
             <input autoComplete="off" value={id} onChange={event => { setId(event.target.value.trim()); setConnected(false); }} required />
             <small>Load the Untangle extension from chrome://extensions and copy its ID.</small>
           </label>}
-          <p className="muted">During this task the extension reads selected visible text and controls in the provider tab. Untangle shares redacted page details with H Company to guide the cancellation. Sign-in stays on the provider’s site.</p>
+          <p className="muted">During this task the extension reads selected visible text and controls in the provider tab. Untangle shares redacted page details with H Company to guide the cancellation. Sign-in stays on the provider’s site. Some providers require you to check the final outcome yourself.</p>
           <label><input type="checkbox" checked={consent} onChange={event => setConsent(event.target.checked)} required /> I agree to share these page details for this cancellation.</label>
           <p><a className="text-link" href="/privacy" target="_blank" rel="noreferrer">Extension privacy notice</a></p>
           {error && <p className="field-error" role="alert">{error}</p>}

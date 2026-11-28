@@ -84,6 +84,6 @@ export function inspectProvider(origin: string, command: Command): Observation {
     .slice(0, 16);
   const evidence = [...headings, ...Array.from(document.querySelectorAll("main p"))]
     .filter(visible).map(node => redact((node as HTMLElement).innerText ?? "").slice(0, 220))
-    .filter(line => /^(?:your prime membership (?:has ended|will end on|will not renew)|membership (?:cancelled|ends on)|auto-renewal is off)\b/i.test(line)).slice(0, 8);
+    .filter(line => /^(?:your prime membership (?:has ended|will end on|will not renew)|membership (?:cancelled|ends on)|auto-renewal is off|your subscription (?:will not renew|has been cancel(?:l)?ed|auto-renewal is (?:off|disabled)))\b/i.test(line)).slice(0, 8);
   return { state: "ok", lines, elements, evidence };
 }

@@ -1,16 +1,15 @@
-import { providers } from "./config.js";
+import { hostPattern, providerUrl } from "./provider.js";
 
-const host = document.querySelector<HTMLSelectElement>("#host")!;
 const button = document.querySelector<HTMLButtonElement>("#allow")!;
 const status = document.querySelector<HTMLElement>("#status")!;
-for (const provider of providers) host.add(new Option(provider, provider));
-const requested = new URL(location.href).searchParams.get("origin");
-if (requested && providers.includes(requested)) host.value = requested;
+const provider = providerUrl(new URL(location.href).searchParams.get("origin") ?? "");
+document.querySelector<HTMLElement>("#host")!.textContent = provider?.origin ?? "Start a cancellation in Untangle to choose a website.";
+button.hidden = !provider;
 document.querySelector<HTMLElement>("#extension-id")!.textContent = chrome.runtime.id;
 button.addEventListener("click", async () => {
-  const url = new URL(host.value);
+  if (!provider) return;
   try {
-    const granted = await chrome.permissions.request({ origins: [url.protocol + "//" + url.hostname + "/*"] });
+    const granted = await chrome.permissions.request({ origins: [hostPattern(provider)] });
     status.textContent = granted ? "Connected. Return to Untangle." : "Access was declined.";
   } catch {
     status.textContent = "Chrome could not grant access. Try again.";

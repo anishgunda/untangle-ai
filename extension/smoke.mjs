@@ -56,6 +56,14 @@ try {
 
   const grant = { taskId: randomUUID(), capability: "c".repeat(64) };
   assert.equal((await send({ type: "ping" })).splitSupported, true, "Use Chrome for Testing 155 or later.");
+  assert.equal((await send({ type: "ping" })).dynamicProviders, true);
+  const prompt = context.waitForEvent("page");
+  assert.deepEqual(await send({ type: "permission", url: "https://billing.example.org/subscriptions" }), { permission: false });
+  const permissionPage = await prompt;
+  await permissionPage.getByText("https://billing.example.org", { exact: true }).waitFor();
+  assert.equal(await worker.evaluate(() => chrome.permissions.contains({ origins: ["https://billing.example.org/*"] })), false);
+  await permissionPage.close();
+  await assert.rejects(send({ type: "permission", url: "http://billing.example.org/" }), /HTTPS/);
   const opened = await send({ type: "start", ...grant, url: fixtureOrigin + "/", expiresAt: new Date(Date.now() + 300000).toISOString() });
   assert.equal(opened.split, true);
   const provider = context.pages().find(candidate => candidate !== page) ?? await context.waitForEvent("page");

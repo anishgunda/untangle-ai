@@ -32,10 +32,11 @@ export function browserMessage<T>(id: string, message: object): Promise<T> {
 }
 
 const path = "/api/v1/live-cancellations";
+export type LiveAvailability = { available: boolean; providerUrl?: string | null; message?: string | null; task: LiveTask | null };
 const taskPath = (task: LiveTask, action: string) => path + "/" + task.id + "/" + action;
 export const liveCancellation = {
   current: (subscription: string, signal?: AbortSignal) =>
-    request<{ available: boolean; task: LiveTask | null }>(path + "/subscriptions/" + encodeURIComponent(subscription), "GET", undefined, signal),
+    request<LiveAvailability>(path + "/subscriptions/" + encodeURIComponent(subscription), "GET", undefined, signal),
   start: (subscriptionId: string) => request<LiveTask>(path, "POST", { subscriptionId }),
   poll: (task: LiveTask, signal?: AbortSignal) => request<LiveTask>(taskPath(task, "poll"), "POST", { capability: task.capability }, signal),
   result: (task: LiveTask, command: BrowserCommand, observation: object, signal?: AbortSignal) =>

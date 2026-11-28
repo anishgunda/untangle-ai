@@ -101,7 +101,7 @@ async def test_live_browser_tool_loop_requires_provider_evidence(api, monkeypatc
 
     client, prefix, _, _ = api
     monkeypatch.setenv("HAI_API_KEY", "test-transport")
-    monkeypatch.setenv("LIVE_PROVIDER_ORIGINS", live_browser.FIXTURE)
+    monkeypatch.setenv("LIVE_BROWSER_LOCAL_FIXTURE", "true")
     settings.cache_clear()
     calls = [
         {"id": "observe", "tool_name": "observe_page", "args": {}},
@@ -163,6 +163,41 @@ async def test_live_browser_tool_loop_requires_provider_evidence(api, monkeypatc
     savings = result(await client.get(API + "/savings?currency=GBP", headers=headers), 200)
     assert savings["verifiedAvoidedAnnualForecast"] == 191.88
     assert savings["simulatedAvoidedAnnualForecast"] == 0
+
+
+def test_unknown_provider_receipt_requires_an_explicit_outcome():
+    from untangle.live_browser import evidence_outcome
+
+    website = "https://billing.example.org/manage"
+    assert evidence_outcome(website, ["Your subscription will not renew if you confirm."]) is None
+    assert evidence_outcome(website, ["Your subscription has been canceled."]) == (
+        "renewal_disabled", "Your subscription has been canceled",
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("website", "destination"), [
+    ("https://grammarly.com/", "https://account.grammarly.com/subscription"),
+    ("https://billing.example.org/manage", "https://billing.example.org/manage"),
+    ("http://billing.example.org/manage", None),
+    ("", None),
+])
+async def test_live_cancellation_accepts_saved_https_provider(api, monkeypatch, website, destination):
+    client, prefix, _, _ = api
+    monkeypatch.setenv("HAI_API_KEY", "fixture-key")
+    settings.cache_clear()
+    headers = auth(prefix + "_owner") | {"Origin": ORIGIN}
+    item = result(await client.post(API + "/subscriptions", headers=headers, json=PRICE | {"website": website}), 201)
+    base = API + "/live-cancellations"
+    lookup = result(await client.get(base + "/subscriptions/" + item["id"], headers=headers), 200)
+    assert lookup["providerUrl"] == destination
+    assert lookup["available"] == bool(destination)
+    response = await client.post(base, headers=headers, json={"subscriptionId": item["id"]})
+    if destination:
+        assert result(response, 200)["providerUrl"] == destination
+    else:
+        assert response.status_code == 409
+        assert lookup["message"]
 
 
 @pytest.mark.asyncio

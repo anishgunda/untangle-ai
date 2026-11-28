@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     hai_api_key: str = ""
     hai_api_base_url: str = "https://agp.eu.hcompany.ai"
     hai_model: str = ""
-    live_provider_origins: str = "https://www.amazon.com,https://www.amazon.co.uk"
+    live_browser_local_fixture: bool = False
 
     @property
     def origins(self) -> tuple[str, ...]:

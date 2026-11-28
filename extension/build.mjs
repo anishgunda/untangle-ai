@@ -12,10 +12,6 @@ const destinations = [
   "https://untangle-ai-three.vercel.app", "http://localhost:3000", "http://127.0.0.1:3000",
   ...(process.env.UNTANGLE_APP_ORIGINS || "").split(",").filter(Boolean),
 ];
-const providers = [
-  "https://www.amazon.com", "https://www.amazon.co.uk", "http://127.0.0.1:4173",
-  ...(process.env.UNTANGLE_PROVIDER_ORIGINS || "").split(",").filter(Boolean),
-];
 function origins(list) {
   return [...new Set(list.map(value => {
     const input = value.trim();
@@ -27,7 +23,6 @@ function origins(list) {
   }))];
 }
 const apps = origins(store ? destinations.slice(0, 1) : destinations);
-const sites = origins(store ? providers.slice(0, 2) : providers);
 const patterns = list => [...new Set(list.map(value => {
   const url = new URL(value);
   return url.protocol + "//" + url.hostname + "/*";
@@ -35,13 +30,14 @@ const patterns = list => [...new Set(list.map(value => {
 const output = store ? resolve(directory, "../.runtime/chrome-web-store/package") : resolve(directory, "dist");
 mkdirSync(output, { recursive: true });
 execFileSync(process.execPath, [require.resolve("typescript/bin/tsc"), "-p", resolve(directory, "tsconfig.json"), "--outDir", output], { stdio: "inherit" });
-writeFileSync(resolve(output, "config.js"), "export const apps = " + JSON.stringify(apps) + ";\nexport const providers = " + JSON.stringify(sites) + ";");
+writeFileSync(resolve(output, "config.js"), "export const apps = " + JSON.stringify(apps) + ";\nexport const localFixture = " + !store + ";");
 const manifest = {
-  manifest_version: 3, name: "Untangle AI", version: "0.1.0", description: "Connects Untangle to your provider tab.",
+  manifest_version: 3, name: "Untangle AI", version: "0.2.0", description: "Connects Untangle to your provider tab.",
   minimum_chrome_version: "106", incognito: "not_allowed",
   background: {service_worker: "worker.js", type: "module"},
   externally_connectable: {matches: patterns(apps)},
-  permissions: ["storage", "scripting", "alarms"], optional_host_permissions: patterns(sites),
+  permissions: ["storage", "scripting", "alarms"],
+  optional_host_permissions: store ? ["https://*/*"] : ["https://*/*", "http://127.0.0.1/*"],
   action: {default_popup: "permissions.html"},
 };
 if (store) {

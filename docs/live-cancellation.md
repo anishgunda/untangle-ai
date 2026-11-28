@@ -13,7 +13,7 @@ Set these values in the repository root `.env` for local work or on the existing
 | `HAI_API_KEY` | An H Agents API key. Keep it server-side. |
 | `HAI_API_BASE_URL` | `https://agp.eu.hcompany.ai` or `https://agp.hcompany.ai` for a US account. |
 | `HAI_MODEL` | Optional model ID enabled on the account. Leave blank to use the API default. |
-| `LIVE_PROVIDER_ORIGINS` | Comma-separated, exact eligible origins. When unset, only the two supported Amazon origins are eligible. Set `http://127.0.0.1:4173` for the local fixture. |
+| `LIVE_BROWSER_LOCAL_FIXTURE` | Set to `true` for the local HTTP fixture only. Live websites use HTTPS. |
 
 From the `backend` directory with the Python environment active, run:
 
@@ -31,17 +31,17 @@ The H check requests `GET /api/v2/agents` and prints a status without printing t
 3. Sign in to Untangle and open an eligible subscription. Select **Cancel with Untangle**. Paste the extension ID if Untangle asks for it. You can preconfigure the public ID with `NEXT_PUBLIC_UNTANGLE_EXTENSION_ID` at the Next.js build. An unpacked ID may differ across machines.
 4. Approve the provider origin in the extension’s permission window the first time, then choose **Start cancellation** again.
 
-The packaged extension recognizes the existing Vercel origin and local development on port 3000. To add a custom app origin, set `UNTANGLE_APP_ORIGINS` before building the extension. Add provider grants through `UNTANGLE_PROVIDER_ORIGINS`. Each variable is a comma-separated list of exact origins. Allow the same app origin in the backend’s `APP_ORIGINS` and Clerk configuration. Only configured app origins can message the extension, and browser commands are scoped to the task tab.
+The packaged extension recognizes the existing Vercel origin and local development on port 3000. To add a custom app origin, set `UNTANGLE_APP_ORIGINS` to a comma-separated list of exact origins before building the extension. Allow the same app origin in the backend’s `APP_ORIGINS` and Clerk configuration. Chrome requests permission for each chosen provider website. Browser commands stay scoped to the task tab and its starting origin.
 
 ## Demonstrate the full flow
 
-1. Set `LIVE_PROVIDER_ORIGINS=http://127.0.0.1:4173` locally, then start Next.js and FastAPI using the [local setup](../README.md#local-setup).
+1. Set `LIVE_BROWSER_LOCAL_FIXTURE=true` locally, then start Next.js and FastAPI using the [local setup](../README.md#local-setup).
 2. From the repo root run `python -m http.server 4173 --bind 127.0.0.1 --directory extension/fixture`. This fixture has no account or paid subscription.
 3. In an authenticated workspace, add a subscription with website `http://127.0.0.1:4173/`. Start live cancellation. Watch H request a page observation, navigate to **Manage membership**, and ask you to review the terms.
 4. Click **Confirm cancellation** in the provider tab. In Untangle select **I confirmed on the provider site**. The fixture receipt should verify, the provider tab should close, and the subscription and savings forecast should refresh.
 5. To test sign-in handoff, create a separate fixture subscription at `http://127.0.0.1:4173/sign-in.html`. Enter a dummy value in the fixture’s password field and select **I’m ready** in Untangle after the fixture opens the membership page.
 
-For a real provider test, enable the exact provider origin on the backend and use an authorized account and the provider’s membership-management URL. The initial receipt checks recognize the local fixture and a limited set of English Amazon Prime confirmations. Provider layouts and wording can vary. Inspect the result in the provider tab if verification fails. Only automate final testing on subscriptions you intend to cancel.
+For a real provider test, use the provider’s HTTPS billing or membership-management URL. When Grammarly’s homepage is saved, Untangle opens its subscription settings. If a site sends you to a different domain for billing, save that billing URL and start a new task. Untangle checks for explicit cancellation confirmations and leaves unfamiliar outcomes unverified.
 
 ## Deploy with the existing services
 

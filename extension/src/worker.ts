@@ -1,5 +1,6 @@
-import { apps, providers } from "./config.js";
+import { apps } from "./config.js";
 import { inspectProvider, type Command, type Observation } from "./page.js";
+import { hostPattern, providerUrl } from "./provider.js";
 
 type Run = {
   tabId: number; openerId: number; app: string; origin: string; capability: string;
@@ -11,10 +12,6 @@ const uuid = /^[a-f0-9-]{36}$/;
 const text = (value: unknown): string => typeof value === "string" ? value : "";
 const read = async (key: string) => (await chrome.storage.session.get(key))[key] as Run | undefined;
 const write = (key: string, run: Run) => chrome.storage.session.set({ [key]: run });
-function hostPattern(origin: string) {
-  const url = new URL(origin);
-  return url.protocol + "//" + url.hostname + "/*";
-}
 
 function commandFrom(value: unknown): Command {
   if (!value || typeof value !== "object") throw Error("Invalid browser action.");
@@ -39,15 +36,14 @@ async function close(key: string, run: Run) {
 async function handle(msg: Record<string, unknown>, sender: ExternalSender, app: string) {
   const tab = sender.tab!;
   const opener = tab.id!;
-  if (msg.type === "ping") return { splitSupported: typeof chrome.tabs.createSplit === "function" };
-  const url = msg.type === "start" || msg.type === "permission" ? new URL(text(msg.url)) : null;
-  if (url && (!providers.includes(url.origin) || url.username || url.password || url.search || url.hash ||
-      url.origin === app || (url.protocol !== "https:" && (url.origin !== "http://127.0.0.1:4173" ||
-        !["localhost", "127.0.0.1"].includes(new URL(app).hostname))))) {
-    throw Error("This provider origin is not configured in the extension.");
+  if (msg.type === "ping") return { splitSupported: typeof chrome.tabs.createSplit === "function", dynamicProviders: true };
+  const needsProvider = msg.type === "start" || msg.type === "permission";
+  const url = needsProvider ? providerUrl(text(msg.url)) : null;
+  if (needsProvider && (!url || (url.protocol !== "https:" && !["localhost", "127.0.0.1"].includes(new URL(app).hostname)))) {
+    throw Error("Use an HTTPS link to the provider’s website.");
   }
   if (url && msg.type === "permission") {
-    if (await chrome.permissions.contains({ origins: [hostPattern(url.origin)] })) return { permission: true };
+    if (await chrome.permissions.contains({ origins: [hostPattern(url)] })) return { permission: true };
     const target = new URL(chrome.runtime.getURL("permissions.html"));
     target.searchParams.set("origin", url.origin);
     await chrome.windows.create({ url: target.href, type: "popup", width: 390, height: 360 });
@@ -73,7 +69,7 @@ async function handle(msg: Record<string, unknown>, sender: ExternalSender, app:
     }
     const expiresAt = Date.parse(text(msg.expiresAt));
     if (!Number.isFinite(expiresAt) || expiresAt <= Date.now() || expiresAt > Date.now() + 16 * 60_000) throw Error("The task grant expired.");
-    if (!await chrome.permissions.contains({ origins: [hostPattern(url.origin)] })) throw Error("Grant provider access first.");
+    if (!await chrome.permissions.contains({ origins: [hostPattern(url)] })) throw Error("Grant provider access first.");
     const params = { url: url.href, windowId: tab.windowId, openerTabId: opener, index: tab.index + 1 };
     let providerTab: ChromeTab;
     let split = false;
