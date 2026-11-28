@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Activity, CircleCheck, ShieldCheck, Sparkles } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { Activity, ChevronLeft, CircleCheck, ShieldCheck, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Modal, markModalTrigger } from "@/components/ui/dialog";
 import { useWorkspace } from "@/hooks/workspace";
@@ -65,6 +66,7 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
   requested: boolean; children: (launch: () => void) => ReactNode;
 }) {
   const { refresh } = useWorkspace();
+  const router = useRouter();
   const cache = useQueryClient();
   const [task, setTask] = useState(initial);
   const [dialog, setDialog] = useState(requested && item.status === "active" && (!initial || isTerminal(initial.status)));
@@ -245,7 +247,7 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
     }
   }
 
-  async function control(action: Control) {
+  async function control(action: Control, returnToSubscription = false) {
     const current = latest.current;
     if (!current || pending) return;
     generation.current++;
@@ -266,6 +268,7 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
       setHeld(false);
       if (isTerminal(next.status)) {
         sessionStorage.removeItem(reuseKey(next.id));
+        if (returnToSubscription) router.replace("/subscriptions/" + encodeURIComponent(item.id));
         await refresh();
       }
     } catch (cause) {
@@ -290,6 +293,9 @@ function LiveWorkspace({ item, initial, providerUrl, browserMode, requested, chi
   return <>
     {task && !terminal ? <div className={split && !cloud ? undefined : "cancellation-layout in-app-cancellation"}>
       <section className="panel agent-panel local-cancellation" aria-label="Live cancellation">
+      <Button variant="ghost" onClick={() => void control("stop", true)} disabled={pending}>
+        <ChevronLeft size={17} /> Back to subscription
+      </Button>
       <div className="agent-header"><span className="soft-icon tone-violet"><Sparkles size={19} /></span>
         <div><h1 ref={header} tabIndex={-1}>Cancellation workspace</h1><p className="muted">{item.provider} · {connection}</p></div></div>
       <div className="task-status"><strong role="status">{(cloud || task.paired) && task.phase && !terminal ? phases[task.phase] || statusLabels[task.status] : statusLabels[task.status]}</strong>

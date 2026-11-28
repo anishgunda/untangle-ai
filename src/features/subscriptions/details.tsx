@@ -24,8 +24,8 @@ export function Details({ id, requested }: { id: string; requested: boolean }) {
   if (!item) return <div className="panel"><Empty title="Subscription unavailable" description="This subscription could not be found in your workspace." action={<Button asChild><Link href="/subscriptions">Back to subscriptions</Link></Button>} /></div>;
   const history = data.subscriptionActivity.filter(event => event.subscriptionId === id);
   return <div className="page-stack">
-    <Link href="/subscriptions" className="back-link"><ChevronLeft size={17} /> Subscriptions</Link>
     <CancellationExperience item={item} requested={requested}>{launch => <>
+      <Link href="/subscriptions" className="back-link"><ChevronLeft size={17} /> Subscriptions</Link>
       <section className="panel details-header">
         <ProviderIcon item={item} large /><div className="details-identity"><h1>{item.provider}</h1><p>{item.plan} · {item.category}</p></div><StatusBadge status={item.status} />
         <div className="button-row details-actions">
