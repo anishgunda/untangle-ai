@@ -15,6 +15,7 @@ const statusLabels = {
   waiting_for_approval: "Confirmation required", paused: "Paused", verifying: "Checking confirmation",
   completed: "Verified", failed: "Could not verify", cancelled: "Stopped",
 };
+const reuseKey = (taskId: string) => "untangle.reuse-provider-tab." + taskId;
 
 export function AccountCancellation({ item, requested, children }: {
   item: Subscription; requested: boolean; children: (launch: () => void) => ReactNode;
@@ -51,6 +52,7 @@ function LiveWorkspace({ item, initial, providerUrl, requested, children }: {
   const [id, setId] = useState(process.env.NEXT_PUBLIC_UNTANGLE_EXTENSION_ID || "");
   const [connected, setConnected] = useState(false);
   const [consent, setConsent] = useState(false);
+  const [reuseProviderTab, setReuseProviderTab] = useState(false);
   const [split, setSplit] = useState<boolean | null>(null);
   const [pending, setPending] = useState(false);
   const [held, setHeld] = useState(false);
@@ -98,7 +100,7 @@ function LiveWorkspace({ item, initial, providerUrl, requested, children }: {
       const current = latest.current;
       if (!current || !valid()) return;
       try {
-        const connection = await openTask(id, current);
+        const connection = await openTask(id, current, sessionStorage.getItem(reuseKey(current.id)) === "yes");
         if (!valid()) return;
         setSplit(connection.split);
         let next = await liveCancellation.poll(current, abort.signal);
@@ -114,6 +116,7 @@ function LiveWorkspace({ item, initial, providerUrl, requested, children }: {
         if (next.status === "running" || next.status === "verifying" || next.status === "starting") {
           timeout = window.setTimeout(() => void loop(), 2000);
         } else if (isTerminal(next.status)) {
+          sessionStorage.removeItem(reuseKey(next.id));
           if (next.status === "completed") await taskMessage(id, next, "close").catch(() => undefined);
           await refresh();
         }
@@ -128,10 +131,11 @@ function LiveWorkspace({ item, initial, providerUrl, requested, children }: {
   }, [connected, held, id, pending, refresh, status, taskId, update]);
 
   async function connect(nextId = id) {
-    const connection = await browserMessage<{ dynamicProviders?: boolean }>(nextId, { type: "ping" });
+    const connection = await browserMessage<{ dynamicProviders?: boolean; reuseProviderTab?: boolean }>(nextId, { type: "ping" });
     if (!connection.dynamicProviders) throw Error("Update the Untangle Chrome extension to version 0.2.0 and reload this page.");
     localStorage.setItem("untangle.extension.id", nextId);
     setConnected(true);
+    return connection;
   }
 
   async function start(event: FormEvent<HTMLFormElement>) {
@@ -140,13 +144,16 @@ function LiveWorkspace({ item, initial, providerUrl, requested, children }: {
     setPending(true);
     setError("");
     try {
-      await connect();
+      const connection = await connect();
+      if (reuseProviderTab && !connection.reuseProviderTab) throw Error("Reload the Untangle Chrome extension to version 0.2.1 to use an open tab.");
       const access = await browserMessage<{ permission: boolean }>(id, { type: "permission", url: providerUrl });
       if (!access.permission) {
         setError("Allow provider access in the Chrome permission window, then select Start cancellation again.");
         return;
       }
       const next = await liveCancellation.start(item.id);
+      if (reuseProviderTab) sessionStorage.setItem(reuseKey(next.id), "yes");
+      else sessionStorage.removeItem(reuseKey(next.id));
       update(next);
       setHeld(false);
       setDialog(false);
@@ -171,7 +178,10 @@ function LiveWorkspace({ item, initial, providerUrl, requested, children }: {
       if (["resume", "ready", "approve"].includes(action)) await taskMessage(id, next, "resume");
       if (action === "take_control") await taskMessage(id, next, "focus");
       setHeld(false);
-      if (isTerminal(next.status)) await refresh();
+      if (isTerminal(next.status)) {
+        sessionStorage.removeItem(reuseKey(next.id));
+        await refresh();
+      }
     } catch (cause) {
       setHeld(true);
       setError(cause instanceof Error ? cause.message : "The browser control failed.");
@@ -244,6 +254,8 @@ function LiveWorkspace({ item, initial, providerUrl, requested, children }: {
           </label>}
           <p className="muted">During this task the extension reads selected visible text and controls in the provider tab. Untangle shares redacted page details with H Company to guide the cancellation. Sign-in stays on the provider’s site. Some providers require you to check the final outcome yourself.</p>
           <label><input type="checkbox" checked={consent} onChange={event => setConsent(event.target.checked)} required /> I agree to share these page details for this cancellation.</label>
+          <label><input type="checkbox" checked={reuseProviderTab} onChange={event => setReuseProviderTab(event.target.checked)} /> Use my already open provider tab</label>
+          {reuseProviderTab && <p className="muted">Keep the provider’s billing page open in this Chrome window. Untangle will leave that tab open when the task ends.</p>}
           <p><a className="text-link" href="/privacy" target="_blank" rel="noreferrer">Extension privacy notice</a></p>
           {error && <p className="field-error" role="alert">{error}</p>}
         </div>

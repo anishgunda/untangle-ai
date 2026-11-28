@@ -5,6 +5,7 @@ import { hostPattern, providerUrl } from "./provider.js";
 type Run = {
   tabId: number; openerId: number; app: string; origin: string; capability: string;
   expiresAt: number; split: boolean; suspended: boolean; closed?: boolean; answers: Record<string, Observation>;
+  reused?: boolean; reusedSplitId?: number;
 };
 const prefix = "task:";
 const running = new Map<string, Promise<unknown>>();
@@ -28,15 +29,33 @@ function commandFrom(value: unknown): Command {
 }
 
 async function close(key: string, run: Run) {
-  if (!run.closed) await chrome.tabs.remove(run.tabId).catch(() => undefined);
+  if (!run.closed && !run.reused) await chrome.tabs.remove(run.tabId).catch(() => undefined);
+  if (!run.closed && run.reusedSplitId !== undefined) {
+    const tab = await chrome.tabs.get(run.tabId).catch(() => null);
+    if (tab?.splitViewId === run.reusedSplitId) await chrome.tabs.unsplit?.(run.reusedSplitId).catch(() => undefined);
+  }
   await chrome.storage.session.remove(key);
   await chrome.alarms.clear(key);
+}
+
+async function existingProviderTab(url: URL, opener: ChromeTab) {
+  const tabs = await chrome.tabs.query({ windowId: opener.windowId, url: hostPattern(url) });
+  const path = (value: string) => value.replace(/\/+$/, "");
+  const matches = tabs.filter(tab => {
+    if (tab.id === undefined || tab.id === opener.id || !tab.url || tab.incognito) return false;
+    const current = new URL(tab.url);
+    return current.origin === url.origin && path(current.pathname) === path(url.pathname);
+  });
+  if (matches.length !== 1) {
+    throw Error("Open exactly one tab at " + url.origin + url.pathname + " in this Chrome window, then retry.");
+  }
+  return matches[0];
 }
 
 async function handle(msg: Record<string, unknown>, sender: ExternalSender, app: string) {
   const tab = sender.tab!;
   const opener = tab.id!;
-  if (msg.type === "ping") return { splitSupported: typeof chrome.tabs.createSplit === "function", dynamicProviders: true };
+  if (msg.type === "ping") return { splitSupported: typeof chrome.tabs.createSplit === "function", dynamicProviders: true, reuseProviderTab: true };
   const needsProvider = msg.type === "start" || msg.type === "permission";
   const url = needsProvider ? providerUrl(text(msg.url)) : null;
   if (needsProvider && (!url || (url.protocol !== "https:" && !["localhost", "127.0.0.1"].includes(new URL(app).hostname)))) {
@@ -70,10 +89,20 @@ async function handle(msg: Record<string, unknown>, sender: ExternalSender, app:
     const expiresAt = Date.parse(text(msg.expiresAt));
     if (!Number.isFinite(expiresAt) || expiresAt <= Date.now() || expiresAt > Date.now() + 16 * 60_000) throw Error("The task grant expired.");
     if (!await chrome.permissions.contains({ origins: [hostPattern(url)] })) throw Error("Grant provider access first.");
-    const params = { url: url.href, windowId: tab.windowId, openerTabId: opener, index: tab.index + 1 };
+    const params = { url: url.href, windowId: tab.windowId, index: tab.index + 1 };
     let providerTab: ChromeTab;
     let split = false;
-    if (typeof chrome.tabs.createSplit === "function") {
+    let reusedSplitId: number | undefined;
+    const reused = msg.reuseProviderTab === true;
+    if (reused) {
+      providerTab = await existingProviderTab(url, tab);
+      if (chrome.tabs.createSplit && chrome.tabs.unsplit && Math.abs(tab.index - providerTab.index) === 1) {
+        const providerId = providerTab.id!;
+        const pair: [number, number] = tab.index < providerTab.index ? [opener, providerId] : [providerId, opener];
+        reusedSplitId = await chrome.tabs.createSplit(pair).catch(() => undefined);
+        split = reusedSplitId !== undefined;
+      }
+    } else if (typeof chrome.tabs.createSplit === "function") {
       try {
         providerTab = await chrome.tabs.create({ ...params, active: false, splitWithTabId: opener });
         split = (providerTab.splitViewId ?? -1) >= 0;
@@ -85,7 +114,7 @@ async function handle(msg: Record<string, unknown>, sender: ExternalSender, app:
     }
     if (providerTab.id === undefined) throw Error("Chrome did not return a provider tab.");
     await write(key, { tabId: providerTab.id, openerId: opener, app, origin: url.origin, capability,
-      expiresAt, split, suspended: false, answers: {} });
+      expiresAt, split, reused, reusedSplitId, suspended: false, answers: {} });
     chrome.alarms.create(key, { when: expiresAt });
     return { split };
   }

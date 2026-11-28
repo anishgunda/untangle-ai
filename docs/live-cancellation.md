@@ -4,6 +4,8 @@ Untangle uses the H Agents API for decisions and a Manifest V3 extension for loc
 
 The left side contains Untangle’s activity and controls. Chrome displays the interactive provider site on the right when Split View is available. Older Chrome versions and windows that cannot split open the provider in an adjacent tab. Guests use the existing simulator.
 
+If a new tab prompts for sign-in, open the provider’s billing page yourself in the same Chrome window and confirm that you’re signed in. Start a new cancellation and choose **Use my already open provider tab**. Keep exactly one tab open at the billing URL. Adjacent tabs can use Split View. Untangle leaves the original tab open when the task ends.
+
 ## Configure the H backend
 
 Set these values in the repository root `.env` for local work or on the existing Render FastAPI service:

@@ -49,6 +49,6 @@ export function taskMessage<T>(id: string, task: LiveTask, type: string, payload
   return browserMessage<T>(id, { type, taskId: task.id, capability: task.capability, ...payload });
 }
 
-export function openTask(id: string, task: LiveTask) {
-  return taskMessage<{ split: boolean }>(id, task, "start", { url: task.providerUrl, expiresAt: task.expiresAt });
+export function openTask(id: string, task: LiveTask, reuseProviderTab: boolean) {
+  return taskMessage<{ split: boolean }>(id, task, "start", { url: task.providerUrl, expiresAt: task.expiresAt, reuseProviderTab });
 }

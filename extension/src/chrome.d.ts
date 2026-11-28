@@ -1,4 +1,4 @@
-type ChromeTab = { id?: number; windowId: number; index: number; incognito?: boolean; splitViewId?: number };
+type ChromeTab = { id?: number; windowId: number; index: number; incognito?: boolean; splitViewId?: number; url?: string };
 type ExternalSender = { origin?: string; url?: string; tab?: ChromeTab; frameId?: number };
 declare const chrome: {
   runtime: { id: string; getURL(path: string): string; onMessageExternal: {
@@ -7,6 +7,8 @@ declare const chrome: {
   tabs: {
     create(options: { url: string; active?: boolean; openerTabId?: number; windowId?: number; index?: number; splitWithTabId?: number }): Promise<ChromeTab>;
     createSplit?: (ids: [number, number]) => Promise<number>;
+    unsplit?: (splitViewId: number) => Promise<void>;
+    query(options: { windowId: number; url: string }): Promise<ChromeTab[]>;
     get(id: number): Promise<ChromeTab>;
     remove(id: number): Promise<void>;
     update(id: number, options: { active: boolean }): Promise<ChromeTab>;

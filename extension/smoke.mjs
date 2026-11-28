@@ -96,7 +96,19 @@ try {
 
   await send({ type: "close", ...grant });
   assert.equal(context.pages().length, 1);
-  console.log("Verified native Split View, scoped messaging, navigation, stale element rejection, sign-in handoff, manual confirmation, receipt and tab cleanup.");
+
+  const existing = await context.newPage();
+  await existing.goto(fixtureOrigin + "/");
+  await existing.evaluate(() => sessionStorage.setItem("tab-state", "present before connecting"));
+  const reuse = { taskId: randomUUID(), capability: "c".repeat(64), url: fixtureOrigin + "/",
+    expiresAt: new Date(Date.now() + 300000).toISOString(), reuseProviderTab: true };
+  assert.equal((await send({ type: "start", ...reuse })).split, true);
+  assert.equal(context.pages().length, 2);
+  assert.equal((await send({ type: "execute", ...reuse, command: { id: randomUUID(), tool: "observe_page" } })).state, "ok");
+  await send({ type: "close", ...reuse });
+  assert.equal(existing.isClosed(), false);
+  assert.equal(await existing.evaluate(() => sessionStorage.getItem("tab-state")), "present before connecting");
+  console.log("Verified Split View, scoped messaging, sign-in handoff, receipt checking, tab cleanup and reuse of the original provider tab.");
 } finally {
   await context?.close();
   dashboard.close();
